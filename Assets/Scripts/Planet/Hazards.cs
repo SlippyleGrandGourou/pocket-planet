@@ -107,6 +107,7 @@ namespace LivingPlanet
             quakeBoost *= 0.97f;
             if (tectonics && plate != null && rnd.NextDouble() < 0.4) TryQuake(rnd);
             if (rnd.NextDouble() < 0.2) TryLandslide(rnd);
+            if (rnd.NextDouble() < 0.06 + 0.3 * quakeBoost) TrySectorCollapse(rnd);
             if (fissures.Count > 0) StepFissures();
         }
 
@@ -198,6 +199,89 @@ namespace LivingPlanet
                 fi.strength *= 0.994f;
                 if (fi.strength < 0.08f || fi.age > 600f) fissures.RemoveAt(i);
             }
+        }
+
+        // Effondrement de secteur : un morceau de flanc se détache de la crête (cicatrice nette) et s'écroule en
+        // contrebas où il forme un cône de débris bosselé. La matière retirée est intégralement redéposée.
+        void TrySectorCollapse(System.Random rnd)
+        {
+            int best = -1; float bestSlope = 0.6f - 0.3f * quakeBoost;
+            for (int i = 0; i < 40; i++)
+            {
+                int c = rnd.Next(M);
+                if (Ground(c) < SeaLevel + 25f) continue;
+                float s = Slope(c);
+                if (s > bestSlope) { bestSlope = s; best = c; }
+            }
+            if (best >= 0) SectorCollapse(best, rnd);
+        }
+
+        public bool SectorCollapse(int c, System.Random rnd)
+        {
+            int radius = 2 + rnd.Next(2);
+            Region(c, radius + 6);
+            float top = Ground(c);
+            float cut = top - (6f + 12f * (float)rnd.NextDouble());
+            // Au moins ~8 cellules doivent être entamées pour que ce soit un vrai pan et pas une pointe.
+            var heights = new List<float>();
+            for (int i = 0; i < regionA.Count; i++) if (regionD[i] <= radius) heights.Add(Ground(regionA[i]));
+            heights.Sort();
+            float kth = heights[Mathf.Max(0, heights.Count - 8)] - 0.5f;
+            cut = Mathf.Max(Mathf.Min(cut, kth), top - 30f);
+            var src = new List<int>(); var dst = new List<int>(); var weight = new List<float>();
+            float volume = 0f, srcMean = 0f;
+            for (int i = 0; i < regionA.Count; i++)
+            {
+                int n = regionA[i];
+                float g = Ground(n);
+                if (regionD[i] <= radius && g > cut)
+                {
+                    float take = (g - cut) * 0.8f;
+                    if (n == c) take *= 1.2f;
+                    float fromSed = Mathf.Min(take, sed[n]);
+                    sed[n] -= fromSed; rock[n] -= take - fromSed;
+                    volume += take * G.Area[n]; srcMean += g;
+                    src.Add(n);
+                    scar[n] = 1f;
+                    if (onDisturb != null) onDisturb(n);
+                }
+            }
+            if (src.Count < 3 || volume < 5f) { return false; }
+            srcMean = cut;
+            float total = 0f;
+            for (int i = 0; i < regionA.Count; i++)
+            {
+                int n = regionA[i];
+                if (regionD[i] <= radius || regionD[i] < 1) continue;
+                float drop = srcMean - 4f - Ground(n);
+                if (drop <= 0f || Ground(n) < SeaLevel - 15f) continue;
+                // Bosses et creux aléatoires : le dépôt n'est pas un talus lisse.
+                float w = drop * (0.2f + 1.6f * (float)rnd.NextDouble());
+                dst.Add(n); weight.Add(w); total += w * G.Area[n];
+            }
+            if (dst.Count == 0) { Redeposit(src, volume); return true; }
+            float placed = 0f;
+            for (int i = 0; i < dst.Count; i++)
+            {
+                int n = dst[i];
+                float add = Mathf.Min(volume * weight[i] / total, (srcMean - 4f - Ground(n)) * 1.2f * G.Area[n]) / G.Area[n];
+                sed[n] += add; placed += add * G.Area[n];
+                scar[n] = Mathf.Max(scar[n], 0.8f);
+                if (onDisturb != null) onDisturb(n);
+            }
+            Redeposit(src, volume - placed);
+            slideCount++;
+            Log("Effondrement d'un pan de montagne près de " + Where(c), c);
+            return true;
+        }
+
+        // Replace le reliquat (plafond de dépôt atteint) sur les cellules d'origine, pour conserver la matière.
+        void Redeposit(List<int> cells, float volume)
+        {
+            if (volume <= 0f || cells.Count == 0) return;
+            float area = 0f;
+            for (int i = 0; i < cells.Count; i++) area += G.Area[cells[i]];
+            for (int i = 0; i < cells.Count; i++) sed[cells[i]] += volume / area;
         }
 
         // ------------------------------------------------------------ éboulements

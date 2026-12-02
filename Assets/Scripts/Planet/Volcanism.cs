@@ -115,7 +115,7 @@ namespace LivingPlanet
                 v.env = env;
                 terrainDirty = true;
 
-                if (v.age == 0 && pw * explosive > 0.25f) Blast(vc, pw * explosive);
+                if (v.age == 0 && pw * explosive > 0.15f) Blast(vc, pw * explosive);
 
                 float draw = Mathf.Min(magma[vc], 0.012f * (0.4f + pw) * env);
                 magma[vc] -= draw;
@@ -155,7 +155,7 @@ namespace LivingPlanet
 
                 if (v.left <= 0 || magma[vc] < 0.04f)
                 {
-                    if (pw * explosive > 0.55f) Collapse(vc, pw * explosive);
+                    if (pw * explosive > 0.35f) Collapse(vc, pw * explosive);
                     volcanoes.RemoveAt(i);
                 }
                 else volcanoes[i] = v;

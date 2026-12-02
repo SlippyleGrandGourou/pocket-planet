@@ -128,6 +128,8 @@ namespace LivingPlanet
                 // reconstruite en quelques dizaines de pas, pas besoin d'être persistée (même traitement qu'aeolian).
                 if (type == typeof(PlanetSim) && (f.Name == "waterErode" || f.Name == "windErode")) continue;
                 if (type == typeof(PlanetSim) && (f.Name == "tsunamiOut" || f.Name == "tsunamiActiveN")) continue;
+                if (type == typeof(PlanetSim) && (f.Name == "foldBandpass" || f.Name == "foldBlurA" || f.Name == "foldBlurB" || f.Name == "crestShape" ||
+                    f.Name == "foldSeed" || f.Name == "foldZone" || f.Name == "foldZoneN" || f.Name == "foldPeak" || f.Name == "foldPeakN")) continue;
                 if (type == typeof(WaterState) && (f.Name == "nextSalt" || f.Name == "outSalt" || f.Name == "airOutScale")) continue;
                 if (DataType(f.FieldType))
                 {

@@ -32,6 +32,15 @@ namespace LivingPlanet
         // cellule à CHAQUE pas (pas seulement tous les TectEvery pas), un bruit de Perlin recalculé en direct
         // y serait encore plus coûteux que pour boundaryDecay.
         public float[] orogenyHeightVariance;
+        // Tampons transitoires du plissement (non sauvegardés, voir PlanetSave.FieldsLocked) : recalculés à chaque pas.
+        float[] foldBandpass, foldBlurA, foldBlurB, crestShape;
+        // Zone de plissement (convergence et coulissage, propagée), et sommet de chaîne voisin de chaque cellule.
+        float[] foldSeed, foldZone, foldZoneN, foldPeak, foldPeakN;
+        // Flambage de la croûte (Biot) : la plaque comprimée se plisse à une longueur d'onde dominante, avec des
+        // plis perpendiculaires à la compression. Deux bandes (≈ 9 et ≈ 16 cellules), mélangées par un bruit stable,
+        // donnent un espacement irrégulier des chaînons. Nombres de passes de moyenne 5 points pour chaque flou.
+        static readonly int[] FoldPasses = { 3, 7, 10, 24 };
+        const float FoldGrowth = 2f;        // taux de croissance des plis par an à compression maximale
         Vector3[] warp, seeds, axis;
         float[] rate, acc;
         bool[] activePlates = new bool[PlateCount];
@@ -151,8 +160,11 @@ namespace LivingPlanet
                         Noise.Perlin(d.x * 2.4f + o3.x, d.y * 2.4f + o3.y, d.z * 2.4f + o3.z));
                     boundaryDecay[c] = 0.93f + 0.035f * Noise.Perlin(d.x * 9f + 41.3f, d.y * 9f - 17.9f, d.z * 9f + 6.4f);
                     riftDecay[c] = 0.88f + 0.05f * Noise.Perlin(d.x * 9f + 41.3f, d.y * 9f - 17.9f, d.z * 9f + 6.4f);
-                    orogenyHeightVariance[c] = Mathf.Clamp(1f + 0.25f * Noise.Perlin(
-                        d.x * 13f + 71.2f, d.y * 13f - 29.4f, d.z * 13f + 18.6f), 0.6f, 1.5f);
+                    // Deux échelles de bruit : grands massifs plus hauts ou plus bas, et pics/cols rapprochés
+                    // le long d'une même chaîne.
+                    orogenyHeightVariance[c] = Mathf.Clamp(1f + 0.35f * Noise.Perlin(
+                        d.x * 13f + 71.2f, d.y * 13f - 29.4f, d.z * 13f + 18.6f) + 0.4f * Noise.Perlin(
+                        d.x * 31f - 12.7f, d.y * 31f + 54.1f, d.z * 31f + 9.3f), 0.3f, 1.8f);
                 }
             });
             AssignPlates();
@@ -234,11 +246,13 @@ namespace LivingPlanet
         void ComputeActivity()
         {
             var nbr = G.Nbr;
+            if (foldSeed == null || foldSeed.Length != M) foldSeed = new float[M];
+            var fseed = foldSeed;
             Par.For(M, (s, e) =>
             {
                 for (int c = s; c < e; c++)
                 {
-                    float cv = 0f, rf = 0f;
+                    float cv = 0f, rf = 0f, fs = 0f;
                     int pc = plate[c];
                     Vector3 x = G.Dir[c];
                     for (int k = 0; k < 4; k++)
@@ -253,11 +267,13 @@ namespace LivingPlanet
                         Vector3 relative = vp - vq;
                         float cl = Vector3.Dot(relative, dir) * speedNorm;
                         float shear = Vector3.Dot(relative, Vector3.Cross(x, dir).normalized) * speedNorm;
+                        // Le coulissage plisse aussi la croûte, même s'il ne fait pas monter de chaîne par conv[].
+                        if (-cl <= Mathf.Abs(shear)) fs = Mathf.Max(fs, Mathf.Sqrt(cl * cl + shear * shear));
                         if (Mathf.Abs(shear) > Mathf.Abs(cl)) continue;
                         if (cl > cv) cv = cl;
                         if (-cl > rf) rf = -cl;
                     }
-                    conv[c] = cv; rift[c] = rf;
+                    conv[c] = cv; rift[c] = rf; fseed[c] = fs;
                 }
             });
 
@@ -345,9 +361,177 @@ namespace LivingPlanet
             });
         }
 
+        // Zone de plissement : intensité de la frontière (convergence ou coulissage) propagée dans la croûte, et
+        // altitude du sommet de chaîne le plus haut à proximité (les plis ne peuvent pas le dépasser).
+        void ComputeFoldZone()
+        {
+            if (foldZone == null || foldZone.Length != M)
+            {
+                foldZone = new float[M]; foldZoneN = new float[M]; foldPeak = new float[M]; foldPeakN = new float[M];
+            }
+            var nbr = G.Nbr;
+            if (foldSeed == null || foldSeed.Length != M) foldSeed = new float[M];
+            Array.Copy(foldSeed, foldZone, M);
+            int iterations = Mathf.Max(10, G.N / 6);
+            for (int it = 0; it < iterations; it++)
+            {
+                var z = foldZone; var zn = foldZoneN;
+                Par.For(M, (s, e) =>
+                {
+                    for (int c = s; c < e; c++)
+                    {
+                        float v = z[c];
+                        for (int k = 0; k < 4; k++)
+                        {
+                            int n = nbr[c * 4 + k];
+                            if (n < 0 || plate[n] != plate[c]) continue;
+                            float x = z[n] * boundaryDecay[n];
+                            if (x > v) v = x;
+                        }
+                        zn[c] = v;
+                    }
+                });
+                foldZone = zn; foldZoneN = z;
+            }
+            float highest = SeaLevel;
+            for (int c = 0; c < M; c++)
+            {
+                foldPeak[c] = foldZone[c] > 0.04f ? Ground(c) : float.NegativeInfinity;
+                highest = Mathf.Max(highest, foldPeak[c]);
+            }
+            int spread = Mathf.Max(6, G.N / 10);
+            for (int it = 0; it < spread; it++)
+            {
+                var z = foldZone; var pk = foldPeak; var pn = foldPeakN;
+                Par.For(M, (s, e) =>
+                {
+                    for (int c = s; c < e; c++)
+                    {
+                        float v = pk[c];
+                        if (z[c] > 0.04f)
+                            for (int k = 0; k < 4; k++)
+                            {
+                                int n = nbr[c * 4 + k];
+                                if (n >= 0 && pk[n] > v) v = pk[n];
+                            }
+                        pn[c] = v;
+                    }
+                });
+                foldPeak = pn; foldPeakN = pk;
+            }
+
+            // Une chaîne haute transmet le plissement plus loin dans la plaque ; sans relief élevé,
+            // la portée reste celle calculée ci-dessus.
+            int extension = Mathf.CeilToInt(iterations * Mathf.Clamp01((highest - SeaLevel - 35f) / 115f));
+            for (int it = 0; it < extension; it++)
+            {
+                var z = foldZone; var zn = foldZoneN;
+                var pk = foldPeak; var pn = foldPeakN;
+                int distance = it;
+                Par.For(M, (s, e) =>
+                {
+                    for (int c = s; c < e; c++)
+                    {
+                        float v = z[c], peak = pk[c];
+                        for (int k = 0; k < 4; k++)
+                        {
+                            int n = nbr[c * 4 + k];
+                            if (n < 0 || plate[n] != plate[c] || z[n] <= 0.04f) continue;
+                            float height = Mathf.Clamp01((pk[n] - SeaLevel - 35f) / 115f);
+                            if ((distance + 1f) > height * iterations) continue;
+                            float candidate = z[n] * Mathf.Min(0.98f, boundaryDecay[n] + 0.025f * height);
+                            if (candidate > v) { v = candidate; peak = Mathf.Max(peak, pk[n]); }
+                        }
+                        zn[c] = v; pn[c] = peak;
+                    }
+                });
+                foldZone = zn; foldZoneN = z;
+                foldPeak = pn; foldPeakN = pk;
+            }
+        }
+
+        // Relief de plissement : bande passante (flou étroit - flou large) de l'altitude, calculée dans chaque plaque.
+        // Les creux et les bosses de cette bande servent de perturbation que le flambage amplifie.
+        void ComputeFoldBandpass()
+        {
+            if (foldBandpass == null || foldBandpass.Length != M)
+            {
+                foldBandpass = new float[M]; foldBlurA = new float[M]; foldBlurB = new float[M];
+                crestShape = new float[M];
+            }
+            var nbr = G.Nbr;
+            ComputeFoldZone();
+            var a = foldBlurA; var b = foldBlurB;
+            for (int c = 0; c < M; c++)
+            {
+                // Petite graine stable pour amorcer le flambage même sur un terrain plat.
+                float g = Ground(c);
+                a[c] = g + (CellHashUnit(c, 0x6F1D5A3u) - 0.5f) * 3f;
+                foldBandpass[c] = 0f;
+            }
+            // Sur les grilles fines, la longueur d'onde grandit (en cellules) pour rester proportionnelle à la planète.
+            float widen = Mathf.Clamp(G.N / 96f, 1f, 1.5f);
+            widen *= widen;
+            int stage = 0, passes = Mathf.RoundToInt(FoldPasses[3] * widen);
+            for (int pass = 1; pass <= passes; pass++)
+            {
+                var src = a; var dst = b;
+                Par.For(M, (s, e) =>
+                {
+                    for (int c = s; c < e; c++)
+                    {
+                        float sum = src[c]; int cnt = 1;
+                        for (int k = 0; k < 4; k++)
+                        {
+                            int n = nbr[c * 4 + k];
+                            if (n < 0 || plate[n] != plate[c]) continue;
+                            sum += src[n]; cnt++;
+                        }
+                        dst[c] = sum / cnt;
+                    }
+                });
+                a = dst; b = src;
+                if (stage < 4 && pass == Mathf.RoundToInt(FoldPasses[stage] * widen))
+                {
+                    // Étapes 0 et 2 : bande courte (poids 1-w), étapes 1 et 3 : bande longue (poids w) ;
+                    // chaque bande = flou étroit - flou large.
+                    float sign = stage < 2 ? 1f : -1f;
+                    bool longBand = (stage & 1) == 1;
+                    var result = foldBandpass; var blur = a;
+                    Par.For(M, (s, e) =>
+                    {
+                        for (int c = s; c < e; c++)
+                        {
+                            float w = Mathf.Clamp01((orogenyHeightVariance[c] - 0.8f) / 0.4f);
+                            result[c] += sign * (longBand ? w : 1f - w) * blur[c];
+                        }
+                    });
+                    stage++;
+                }
+            }
+            // Un déplacement lent du bruit fait évoluer pics et cols sans saut à une frontière d'époque.
+            float phase = (float)((tick / (double)TicksPerYear / 120.0) % (2.0 * Math.PI));
+            Vector3 crestDrift = new Vector3(0.4f * Mathf.Sin(phase), 0.4f * (Mathf.Cos(phase) - 1f),
+                0.2f * Mathf.Sin(2f * phase));
+            Par.For(M, (s, e) =>
+            {
+                for (int c = s; c < e; c++)
+                {
+                    Vector3 d = G.Dir[c] * 8f + crestDrift;
+                    crestShape[c] = Mathf.Clamp01(0.5f + 2f * Noise.Perlin(d.x + 23.7f, d.y - 11.3f, d.z + 7.1f));
+                }
+            });
+        }
+
         void AdvectCrust(float dt)
         {
             var nbr = G.Nbr;
+            // Trop peu de cellules par plaque sur les grilles minuscules (tests) pour y loger une longueur d'onde.
+            float foldRate = G.N >= 64 ? FoldGrowth * Mathf.Min(plateSpeed, 0.032f * Activity) / 0.032f : 0f;
+            // Le champ de plissement évolue lentement : le recalculer un pas tectonique sur quatre suffit.
+            if (foldRate > 0f && (foldBandpass == null || (tick / TectEvery) % 4 == 0)) ComputeFoldBandpass();
+            var fold = foldBandpass;
+            var crest = crestShape;
             // Étend la contrainte dans chaque plaque, sans élargir les zones de magma ou de rift.
             Array.Copy(conv, convN, M);
             var shortening = convN;
@@ -386,6 +570,7 @@ namespace LivingPlanet
             float radiusSquared = G.Radius * G.Radius;
             float noiseScale = G.N * 0.15f;
             float cliffRelaxation = 0.2f * (1f - Mathf.Exp(-20f * dt));
+            float foldFill = 0.25f * (1f - Mathf.Exp(-10f * dt));
             // La dérive accélérée ne doit pas produire une compression instantanée illimitée.
             float compressionSpeed = Mathf.Min(plateSpeed, 0.032f * Activity);
             Par.For(M, (s, e) =>
@@ -421,6 +606,27 @@ namespace LivingPlanet
                         }
                         if (pressureGradient.sqrMagnitude > 1e-10f) pressureGradient.Normalize();
                     }
+                    float foldGate = 0f;
+                    Vector3 foldAxis = Vector3.zero;
+                    if (foldRate > 0f && foldZone[c] > 0.04f && foldZone[c] > rift[c])
+                    {
+                        // Compression selon la dérive ; repli sur le gradient si la plaque est à l'arrêt.
+                        foldAxis = Vector3.Cross(axis[p] * rate[p], G.Dir[c]);
+                        if (foldAxis.sqrMagnitude < 1e-12f)
+                            for (int k = 0; k < 4; k++)
+                            {
+                                int n = nbr[b + k];
+                                if (n >= 0 && plate[n] == p) foldAxis += G.Tan[b + k] * (foldZone[n] - foldZone[c]);
+                            }
+                        if (foldAxis.sqrMagnitude > 1e-12f)
+                        {
+                            foldGate = Mathf.Clamp01((foldZone[c] - 0.04f) / 0.25f);
+                            // Direction de dérive déviée de façon stable de +/-15 % de demi-tour (+/-27°).
+                            float skew = (orogenyHeightVariance[c] - 1f) / 0.2f * 0.15f * Mathf.PI;
+                            skew = Mathf.Clamp(skew, -0.15f * Mathf.PI, 0.15f * Mathf.PI);
+                            foldAxis = Quaternion.AngleAxis(skew * Mathf.Rad2Deg, G.Dir[c]) * foldAxis.normalized;
+                        }
+                    }
                     for (int k = 0; k < 4; k++)
                     {
                         int n = nbr[b + k];
@@ -437,7 +643,8 @@ namespace LivingPlanet
                             {
                                 float compression = shortening[n] - shortening[c];
                                 float riftFactor = 1f - Mathf.Clamp01(Mathf.Max(rift[c], rift[n]) / shortening[n]);
-                                fraction += 1.35f * compressionSpeed * dt * compression * riftFactor;
+                                float crestFactor = foldRate > 0f ? Mathf.Lerp(0.15f, 1.85f, crest[n]) : 1f;
+                                fraction += 1.35f * compressionSpeed * dt * compression * riftFactor * crestFactor;
                             }
                             if (plate[n] == p && shortening[c] > rift[c] && shortening[n] > rift[n] &&
                                 rockN[n] > rockN[c] && pressureGradient.sqrMagnitude > 0.5f)
@@ -445,6 +652,49 @@ namespace LivingPlanet
                                 float across = 1f - Mathf.Abs(Vector3.Dot(G.Tan[b + k], pressureGradient));
                                 float pressure = Mathf.Min(shortening[c], shortening[n]);
                                 fraction += 0.04f * compressionSpeed * dt * pressure * (rockN[n] - rockN[c]) * across;
+                            }
+                            if (foldRate > 0f && plate[n] == p && mobile > 1e-8f && shortening[c] > 0.08f &&
+                                shortening[c] > rift[c] && compressionSpeed > 0f)
+                            {
+                                // Les segments bas de la crête s'abaissent vers leurs flancs, sans détruire la matière.
+                                float target = SeaLevel + MaxHeight * Mathf.Lerp(0.2f, 0.9f, crest[c]);
+                                float excess = Mathf.Max(0f, ground - target);
+                                float drop = Mathf.Max(0f, ground - Ground(n));
+                                float pressure = Mathf.Clamp01((shortening[c] - 0.08f) / 0.25f);
+                                fraction += 1.5f * (compressionSpeed / 0.032f) * dt * pressure *
+                                    Mathf.Min(excess, 0.5f * drop) / mobile;
+                            }
+                            if (foldGate > 0f && plate[n] == p && mobile > 1e-8f && fold[n] > fold[c])
+                            {
+                                // La matière migre des creux vers les bosses de la bande passante, le long de
+                                // l'axe de compression : les bosses grandissent en crêtes parallèles à la frontière
+                                // et les creux deviennent des vallées. La croissance sature avec l'amplitude.
+                                float along = Vector3.Dot(G.Tan[b + k], foldAxis);
+                                // Le plafond vise 85 % du sommet près de la chaîne. Si le terrain est déjà
+                                // au-dessus, garder une petite amplitude permet tout de même de créer des plis.
+                                float summit = Mathf.Max(foldPeak[n], SeaLevel) - SeaLevel;
+                                float proximity = Mathf.Clamp01(foldZone[n] / 0.6f);
+                                float cap = 0.85f * (Mathf.Exp(3f * proximity) - 1f) / (Mathf.Exp(3f) - 1f);
+                                float neighborLevel = Ground(n);
+                                float baseline = neighborLevel - fold[n];
+                                float ceiling = Mathf.Max(SeaLevel + cap * summit, baseline + 4f);
+                                // Une chaîne émergée peut soutenir des plis plus hauts que les petites ondulations du fond.
+                                float mountainSupport = Mathf.Clamp01((summit - 40f) / 40f);
+                                float baseLimit = (ground < SeaLevel ? 22f : 12f) +
+                                    0.3f * Mathf.Max(0f, ground - SeaLevel);
+                                float limit = Mathf.Lerp(baseLimit, Mathf.Max(baseLimit, ceiling - baseline), mountainSupport);
+                                float headroom = Mathf.Clamp01((ceiling - neighborLevel) / 12f);
+                                float lift = 0.4f + 1.6f * Mathf.Clamp01((SeaLevel + summit - neighborLevel) / 120f);
+                                lift *= 1f + mountainSupport * (2f * Mathf.Clamp01((ceiling - neighborLevel) / 60f) +
+                                    4f * (1f - headroom));
+                                float room = headroom * lift * Mathf.Clamp01(1f - fold[n] / limit) *
+                                    Mathf.Clamp01(1f + fold[c] / limit);
+                                float foldFlux = foldRate * foldGate * dt * along * along * (fold[n] - fold[c]) * room;
+                                // Quatre voisins au plus alimentent le pli : limiter chacun évite de dépasser
+                                // brutalement la hauteur cible lorsque le pas de temps augmente.
+                                float maxFlux = Mathf.Lerp(0.25f * dt, foldFill, mountainSupport) *
+                                    Mathf.Max(0f, ceiling - neighborLevel);
+                                fraction += Mathf.Min(foldFlux, maxFlux) / mobile;
                             }
                             if (mobile > 1e-8f)
                             {

@@ -70,7 +70,7 @@ namespace LivingPlanet
         public bool ShowAtmosphere = true;
         public bool HideWater = false;
         public float DaysPerYear = PlanetWorld.DaysPerYear;
-        float dayAngle = 1.0f, visDecl, skyCloud;
+        float dayAngle = PlanetWorld.InitialDayAngle, visDecl, skyCloud;
         bool declInit;
         bool hadTsunami;
         int lastTick = -1;

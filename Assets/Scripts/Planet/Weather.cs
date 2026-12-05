@@ -258,8 +258,8 @@ namespace LivingPlanet
                     }
                     if (destination == c) continue;
 
-                    // Coefficient relevé (x2.2) pour une érosion/déflation éolienne (dunes, reg) bien plus visible.
-                    float removed = ErodeSoil(c, Mathf.Min(sed[c], 0.0033f * excess * excess * exposure * erodible));
+                    // Coefficient doublé (x4.4 par rapport au taux d'origine) pour rendre l'érosion éolienne visible.
+                    float removed = ErodeSoil(c, Mathf.Min(sed[c], 0.0066f * excess * excess * exposure * erodible));
                     if (removed <= 1e-7f) continue;
                     int mixOffset = c * 4;
                     float remaining = sed[c];

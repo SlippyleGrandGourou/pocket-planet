@@ -16,6 +16,7 @@ namespace LivingPlanet
         public float timeScale = 1f;    // 1 = temps réel (journée = dayMinutes)
         public float dayMinutes = 48f;     // durée d'une journée complète (10..60 min)
         public const float DaysPerYear = 12f;
+        public const float InitialDayAngle = 1f;
         const float FaunaSecondsPerDay = 30f;
         const int FaunaSubstepsPerTick = 12;
         public float ageGyr = 4.5f;        // âge initial de la planète (milliards d'années)
@@ -333,7 +334,7 @@ namespace LivingPlanet
             if (Sim.tick % 4 == 0) Sim.StepClouds();
             Sim.StepFire();
             float day = (Sim.tick % PlanetSim.TicksPerYear) * (DaysPerYear / PlanetSim.TicksPerYear);
-            float angle = 2f * Mathf.PI * day;
+            float angle = InitialDayAngle + 2f * Mathf.PI * day;
             float declination = Sim.Declination;
             float cosDeclination = Mathf.Cos(declination);
             Fauna.sunDir = new Vector3(cosDeclination * Mathf.Cos(angle), Mathf.Sin(declination), -cosDeclination * Mathf.Sin(angle));

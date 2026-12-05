@@ -64,7 +64,7 @@ namespace LivingPlanet
         public int tick;
         public float SeaLevel = 0f;
         public float OceanFraction = 0.64f;
-        public float MaxHeight = 320f * 2f / 3f; // plafond réduit aux 2/3 de l'ancienne valeur (320)
+        public float MaxHeight = 320f * 2f / 3f * 1.25f; // plafond +25% par rapport à l'ancienne limite
         public float MountainAmp = 230f;
         public float Lapse = 0.2f;
         public float AxialTilt = 23f * Mathf.Deg2Rad;
@@ -175,6 +175,12 @@ namespace LivingPlanet
         public float Phase { get { return (tick % TicksPerYear) / (float)TicksPerYear; } }
         public int YearNumber { get { return tick / TicksPerYear; } }
         public float Declination { get { return AxialTilt * Mathf.Sin(2f * Mathf.PI * Phase); } }
+        Vector3 ClimateSunDirection(float decl)
+        {
+            float angle = PlanetWorld.InitialDayAngle + 2f * Mathf.PI * Phase * PlanetWorld.DaysPerYear;
+            float cd = Mathf.Cos(decl);
+            return new Vector3(cd * Mathf.Cos(angle), Mathf.Sin(decl), -cd * Mathf.Sin(angle));
+        }
 
         public float Ground(int c) { return rock[c] + sed[c]; }
 
@@ -239,8 +245,14 @@ namespace LivingPlanet
 
         public float TempTarget(int c, float decl, float g)
         {
+            return TempTarget(c, decl, g, ClimateSunDirection(decl));
+        }
+
+        float TempTarget(int c, float decl, float g, Vector3 sunDirection)
+        {
             float insol = Mathf.Max(0f, Mathf.Cos(latA[c] - decl));
             float t = -32f + 66f * Mathf.Pow(insol, 0.8f);
+            t += 8f * Vector3.Dot(G.Dir[c], sunDirection);
             if (g < SeaLevel) t = t * 0.8f + 4f;
             // Le refroidissement suit l'altitude au-dessus de la mer, pas l'altitude absolue : sinon toute
             // variation du niveau de la mer réchauffe ou refroidit artificiellement l'ensemble des terres.
@@ -290,6 +302,7 @@ namespace LivingPlanet
             var sorted = (float[])raw.Clone();
             Array.Sort(sorted);
             float seaRaw = sorted[Mathf.Clamp((int)(OceanFraction * M), 0, M - 1)];
+            Vector3 sunDirection = ClimateSunDirection(0f);
 
             Par.For(M, (s, e) =>
             {
@@ -317,7 +330,7 @@ namespace LivingPlanet
                     sed[c] = soil;
                     rock[c] = height - soil;
                     water[c] = 0; susp[c] = 0; snow[c] = 0; flux[c] = 0; grass[c] = 0; burn[c] = 0; lava[c] = 0;
-                    temp[c] = TempTarget(c, 0f, height);
+                    temp[c] = TempTarget(c, 0f, height, sunDirection);
                     hum[c] = Sat(temp[c]) * 0.5f;
                     moist[c] = 0.4f;
                     precipAvg[c] = 0f;
@@ -348,6 +361,7 @@ namespace LivingPlanet
         {
             float t = tick * 0.004f;
             float decl0 = Declination;
+            Vector3 sunDirection = ClimateSunDirection(decl0);
             if (pres == null) pres = new float[M];
             StepPressure();
             if (continents == null) continents = new Continentality(G);
@@ -392,7 +406,8 @@ namespace LivingPlanet
                     float landAround = lands.At(c), land = landAround - landMean;
                     // Chauffage saisonnier : ensoleillement du moment comparé à sa moyenne sur l'année.
                     float heat = Mathf.Max(0f, Mathf.Cos(lat - decl0)) - Mathf.Cos(lat);
-                    pr -= land * (ThermalPressure * heat + 0.8f * Mathf.Cos(2f * lat));
+                    float dailyHeat = Vector3.Dot(d, sunDirection);
+                    pr -= land * (ThermalPressure * heat + 0.8f * Mathf.Cos(2f * lat) + 0.5f * dailyHeat);
 
                     // dépressions et anticyclones : la force de Coriolis les fait tourner (anti-horaire au nord, horaire au sud pour une dépression)
                     float front = 0f;
@@ -506,6 +521,7 @@ namespace LivingPlanet
         {
             if (tick % 5 == 0) UpdateWind();
             float decl = Declination;
+            Vector3 sunDirection = ClimateSunDirection(decl);
             float itczLat = decl * 0.8f;
             float adv = advection;
             float rate = precipRate;
@@ -540,8 +556,9 @@ namespace LivingPlanet
                     float g = rock[c] + sed[c];
                     bool ocean = g < SeaLevel;
 
-                    float tgt = TempTarget(c, decl, g);
-                    temp[c] += (tgt - temp[c]) * (ocean ? 0.01f : 0.05f);
+                    float tgt = TempTarget(c, decl, g, sunDirection);
+                    // La réponse rapide rend le cycle journalier visible sur terre, tout en gardant plus d'inertie en mer.
+                    temp[c] += (tgt - temp[c]) * (ocean ? 0.08f : 0.3f);
                     float t = temp[c];
                     float sat = Sat(t);
 

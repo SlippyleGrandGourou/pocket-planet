@@ -206,8 +206,14 @@ namespace LivingPlanet
             int c = rnd.Next(M);
             float g = Ground(c);
             if (g < 4f) return;
-            float thr = 0.85f - 0.3f * moist[c] - 0.5f * quakeBoost - (snow[c] > 3f && temp[c] > 0f ? 0.12f : 0f);
-            if (Slope(c) < thr || rnd.NextDouble() > 0.3) return;
+            int b = c * 4;
+            float soilResistance = mix[b] * 0.85f + mix[b + 1] * 0.5f + mix[b + 2] * 0.72f + mix[b + 3] * 1.05f;
+            float rockResistance = 1.4f + 0.6f * hard[c];
+            float soilShare = Mathf.Clamp01(sed[c] / 0.6f);
+            float threshold = Mathf.Lerp(rockResistance, soilResistance, soilShare);
+            threshold -= 0.3f * moist[c] + 0.5f * quakeBoost + (snow[c] > 3f && temp[c] > 0f ? 0.12f : 0f);
+            float excessSlope = Slope(c) - threshold;
+            if (excessSlope <= 0f || rnd.NextDouble() > Mathf.Clamp01(excessSlope * 1.5f)) return;
             Landslide(c, 1.5f + (float)rnd.NextDouble() * 4f);
         }
 

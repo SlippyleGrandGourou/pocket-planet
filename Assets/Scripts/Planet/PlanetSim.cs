@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using UnityEngine;
 
 namespace LivingPlanet
@@ -35,6 +36,14 @@ namespace LivingPlanet
 
     public sealed partial class PlanetSim
     {
+        public enum DebugControl
+        {
+            Folding, Groundwater, Wind, Ocean, Ice, Clouds, GasMixing, FireSpread,
+            VolcanoPower, AsteroidSize, TsunamiAmplitude, TsunamiSpeed,
+            Vegetation, AnimalSpeed, Resources, Hazards, Precipitation,
+            Magma, AnimalLife, WindErosion, Count
+        }
+
         public const int TicksPerYear = 150;
         public const float OceanSalinity = 0.035f;
         public const float DrinkableSalinity = 0.001f;
@@ -43,10 +52,38 @@ namespace LivingPlanet
 
         public readonly PlanetGrid G;
         public readonly int M;
+        public float[] debugFactors;
+
+        public float DebugFactor(DebugControl control) { return debugFactors[(int)control]; }
+
+        public static float DebugMinimum(DebugControl control)
+        {
+            if (control == DebugControl.TsunamiSpeed) return 0.5f;
+            if (control == DebugControl.TsunamiAmplitude || control == DebugControl.AsteroidSize) return 0.25f;
+            return 0f;
+        }
+
+        public static float DebugMaximum(DebugControl control)
+        {
+            return control == DebugControl.TsunamiSpeed ? 1.5f : 2f;
+        }
+
+        internal void ValidateDebugFactors()
+        {
+            for (int i = 0; i < debugFactors.Length; i++)
+            {
+                var control = (DebugControl)i;
+                float value = debugFactors[i];
+                if (float.IsNaN(value) || float.IsInfinity(value) || value < DebugMinimum(control) || value > DebugMaximum(control))
+                    throw new InvalidDataException("Réglage de débogage invalide : " + control);
+            }
+        }
 
         // state
         public float[] rock, sed, water, susp, snow, hum, temp, moist, precipAvg, flux, grass, burn, lava;
         public float[] tect, hard, cover, rainNow, frontN, waterN, suspN, humN, outTot, outW, outS, thOut;
+        public float[] outD;
+        [NonSerialized] float[] outDS, outDSalt;
         public Vector3[] wind;
         // Vent d'altitude (courant-jet / circulation générale) : dominé par l'équilibre géostrophique (Coriolis),
         // sans le ralentissement par friction qui s'applique au vent de surface — plus rapide, moins dévié vers
@@ -127,6 +164,8 @@ namespace LivingPlanet
         {
             G = grid;
             M = grid.CellCount;
+            debugFactors = new float[(int)DebugControl.Count];
+            for (int i = 0; i < debugFactors.Length; i++) debugFactors[i] = 1f;
             waterState = new WaterState(M);
             aeolian = new AeolianState(M);
             rock = new float[M]; sed = new float[M]; water = new float[M]; susp = new float[M];
@@ -137,6 +176,7 @@ namespace LivingPlanet
             humN = new float[M]; outTot = new float[M];
             waterErode = new float[M]; windErode = new float[M];
             outW = new float[M * 4]; outS = new float[M * 4]; thOut = new float[M * 4];
+            outD = new float[M * 4]; outDS = new float[M * 4]; outDSalt = new float[M * 4];
             tsunamiBase = new float[M]; tsunamiMomentum = new float[M * 4]; tsunamiActive = new byte[M];
             subductionLayers = new float[M * SubductionLayerCount];
             subductionLayersN = new float[M * SubductionLayerCount];
@@ -340,6 +380,7 @@ namespace LivingPlanet
             DrainBasins();
             InitMaterials(rnd);
             Array.Clear(outW, 0, outW.Length);
+            Array.Clear(outD, 0, outD.Length);
             InitializeWater();
             tick = 0;
             volcanoes.Clear(); lavaFlows.Clear();
@@ -440,6 +481,12 @@ namespace LivingPlanet
             WindEddies();
             ApplyBlowToWind();
             if (volcanoes.Count > 0) VolcanoWind();
+            float windFactor = DebugFactor(DebugControl.Wind);
+            if (windFactor != 1f)
+                Par.For(M, (s, e) =>
+                {
+                    for (int c = s; c < e; c++) { wind[c] *= windFactor; windHigh[c] *= windFactor; }
+                });
         }
 
         public float[] pres;
@@ -616,7 +663,7 @@ namespace LivingPlanet
                     float conv = 0.25f * Mathf.Exp(-dl * dl);
                     float effSat = sat * Mathf.Max(0.2f, 1f - lift - conv - 0.5f * frontN[c]);
                     float precip = 0f;
-                    if (h > effSat) { precip = (h - effSat) * RainOut; h -= precip; }
+                    if (h > effSat) { precip = (h - effSat) * Mathf.Min(1f, RainOut * DebugFactor(DebugControl.Precipitation)); h -= precip; }
                     precip += condensation;
                     if (h > 1.2f) { precip += h - 1.2f; h = 1.2f; }
                     if (h < 0f) h = 0f;
@@ -650,7 +697,10 @@ namespace LivingPlanet
                     {
                         outTot[c] = 0f;
                         outW[b] = outW[b + 1] = outW[b + 2] = outW[b + 3] = 0f;
+                        outD[b] = outD[b + 1] = outD[b + 2] = outD[b + 3] = 0f;
                         outS[b] = outS[b + 1] = outS[b + 2] = outS[b + 3] = 0f;
+                        outDS[b] = outDS[b + 1] = outDS[b + 2] = outDS[b + 3] = 0f;
+                        outDSalt[b] = outDSalt[b + 1] = outDSalt[b + 2] = outDSalt[b + 3] = 0f;
                         waterState.outSalt[b] = waterState.outSalt[b + 1] = waterState.outSalt[b + 2] = waterState.outSalt[b + 3] = 0f;
                         continue;
                     }
@@ -673,6 +723,8 @@ namespace LivingPlanet
                             // de chenaux qui se croisent/fusionnent comme un vrai réseau hydrographique.
                             float terrainSlope = Mathf.Max(0f, rock[c] + sed[c] - rock[n] - sed[n]) / Mathf.Max(dist[b + k], 1e-4f);
                             o *= 1f + Mathf.Min(5f, terrainSlope * 3f * channelNoise[c]);
+                            if (rock[c] + sed[c] > SeaLevel && rock[n] + sed[n] > SeaLevel)
+                                o *= 1f + Mathf.Clamp01(flux[n] * 2f);
                             // Garde-fou de stabilité : un mur de faille très raide combiné à la canalisation peut
                             // faire dépasser au flux explicite la différence de niveau elle-même en un seul pas,
                             // ce qui ne converge plus vers l'équilibre mais s'emballe (pic d'eau géant au fond des
@@ -681,8 +733,8 @@ namespace LivingPlanet
                             bool oceanPair = rock[c] + sed[c] < SeaLevel && rock[n] + sed[n] < SeaLevel;
                             if (current != null && oceanPair && water[n] > 0f)
                                 o += Mathf.Max(0f, Vector3.Dot(current[c], G.Tan[b + k])) * Mathf.Min(w, 1f) * 0.02f;
-                            // L'onde possède sa propre inertie : additionner les deux débits inertiels
-                            // sur une même arête amplifie les oscillations en avance rapide.
+                            // Le solveur de tsunami transporte déjà l'eau sur ces arêtes en temps réel.
+                            // Le ruissellement ne doit pas effectuer un second transfert à chaque tick accéléré.
                             bool waveEdge = tsunamiRunning && (tsunamiActive[c] != 0 || tsunamiActive[n] != 0);
                             // Le frottement du fond freine d'autant moins le courant que la section mouillée est
                             // profonde : une lame mince s'arrête dès que la pente s'annule, un chenal profond garde son
@@ -691,10 +743,37 @@ namespace LivingPlanet
                             // jusqu'à noyer les terres.
                             float section = S - Mathf.Max(rock[c] + sed[c], rock[n] + sed[n]);
                             float momentum = Mathf.Lerp(ShallowMomentum, DeepMomentum, Mathf.Clamp01(section / DeepFlowDepth));
-                            o = dz > 0f || oceanPair || section > 0f
-                                ? Mathf.Max(0f, (waveEdge ? 0f : momentum) * outW[b + k] + 0.35f * o) : 0f;
+                            o = !waveEdge && (dz > 0f || oceanPair || section > 0f)
+                                ? Mathf.Max(0f, momentum * outW[b + k] + 0.35f * o) : 0f;
                         }
                         outW[b + k] = o;
+                        total += o;
+                    }
+                    for (int k = 0; k < 4; k++)
+                    {
+                        int edge = b + k, n = G.DiagNbr[edge];
+                        float o = 0f;
+                        if (n >= 0 && Ground(c) > SeaLevel && Ground(n) > SeaLevel)
+                        {
+                            int sideA = G.DiagSideA[edge], sideB = G.DiagSideB[edge];
+                            float barrier = Ground(sideA);
+                            if (sideB >= 0) barrier = Mathf.Min(barrier, Ground(sideB));
+                            float section = S - Mathf.Max(Ground(n), barrier);
+                            float dz = S - Ground(n) - water[n];
+                            bool waveEdge = tsunamiRunning && (tsunamiActive[c] != 0 || tsunamiActive[n] != 0);
+                            if (!waveEdge && section > 0f && dz > 0f)
+                            {
+                                float distance = Mathf.Max(G.DiagDist[edge], 1e-4f);
+                                float slope = Mathf.Max(0f, Ground(c) - Ground(n)) / distance;
+                                float drive = dz * kf * G.CellSize / distance * 0.7f *
+                                    (1f + Mathf.Min(5f, slope * 3f * channelNoise[c])) *
+                                    (1f + Mathf.Clamp01(flux[n] * 2f));
+                                drive = Mathf.Min(drive, dz * 0.5f);
+                                float momentum = Mathf.Lerp(ShallowMomentum, DeepMomentum, Mathf.Clamp01(section / DeepFlowDepth));
+                                o = Mathf.Max(0f, momentum * outD[edge] + 0.35f * drive);
+                            }
+                        }
+                        outD[edge] = o;
                         total += o;
                     }
                     float lim = w * 0.9f;
@@ -707,6 +786,9 @@ namespace LivingPlanet
                         outS[b + k] = outW[b + k] * sf;
                         sedimentOut += outS[b + k];
                         waterState.outSalt[b + k] = outW[b + k] * waterState.salt[c] / w;
+                        outD[b + k] *= sc;
+                        outDS[b + k] = outD[b + k] * sf;
+                        outDSalt[b + k] = outD[b + k] * waterState.salt[c] / w;
                         int n = nbr[b + k];
                         if (current != null && rock[c] + sed[c] < SeaLevel && n >= 0 &&
                             rock[n] + sed[n] < SeaLevel && water[n] > 1e-6f)
@@ -734,8 +816,10 @@ namespace LivingPlanet
                 {
                     int b = c * 4;
                     float w = water[c] - outTot[c];
-                    float sp = susp[c] - (outS[b] + outS[b + 1] + outS[b + 2] + outS[b + 3]);
-                    float salt = waterState.salt[c] - (waterState.outSalt[b] + waterState.outSalt[b + 1] + waterState.outSalt[b + 2] + waterState.outSalt[b + 3]);
+                    float sp = susp[c] - (outS[b] + outS[b + 1] + outS[b + 2] + outS[b + 3] +
+                        outDS[b] + outDS[b + 1] + outDS[b + 2] + outDS[b + 3]);
+                    float salt = waterState.salt[c] - (waterState.outSalt[b] + waterState.outSalt[b + 1] + waterState.outSalt[b + 2] + waterState.outSalt[b + 3] +
+                        outDSalt[b] + outDSalt[b + 1] + outDSalt[b + 2] + outDSalt[b + 3]);
                     for (int k = 0; k < 4; k++)
                     {
                         int n = nbr[b + k];
@@ -745,6 +829,16 @@ namespace LivingPlanet
                         w += outW[idx] * areaRatio;
                         sp += outS[idx] * areaRatio;
                         salt += waterState.outSalt[idx] * areaRatio;
+                    }
+                    for (int k = 0; k < 4; k++)
+                    {
+                        int n = G.DiagNbr[b + k];
+                        if (n < 0) continue;
+                        int idx = n * 4 + G.DiagBack[b + k];
+                        float areaRatio = G.Area[n] / G.Area[c];
+                        w += outD[idx] * areaRatio;
+                        sp += outDS[idx] * areaRatio;
+                        salt += outDSalt[idx] * areaRatio;
                     }
 
                     float g = rock[c] + sed[c];

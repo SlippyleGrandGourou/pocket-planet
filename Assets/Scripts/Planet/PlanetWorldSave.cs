@@ -572,11 +572,14 @@ namespace LivingPlanet
                     if (version < 18) missingFields.AddRange(new[] { "mantleSolidN", "mantleResidualN", "subductionLayersN", "boundaryDecay", "orogenyHeightVariance", "channelNoise", "CoastalErode", "CoastalErodeDepth", "riftDecay" });
                     if (version < 19) missingFields.AddRange(new[] { "LithifyDepth", "LithifyRate", "LithifyCompaction" });
                     if (version < 20) missingFields.AddRange(new[] { "tsunamiBase", "tsunamiMomentum", "tsunamiActive", "tsunamiAccum" });
+                    if (version < 22) missingFields.Add("outD");
+                    if (version < 23) missingFields.Add("debugFactors");
                     var ignoreFields = new List<string>();
                     // versions 5 et 6 ont déjà subductionLayers mais à l'ancienne taille (3 couches/cellule au lieu de 6) :
                     // on relit ces octets pour ne pas désynchroniser le flux, mais on garde le tableau neuf (remis à zéro).
                     if (version >= 5 && version < 7) ignoreFields.Add("subductionLayers");
                     PlanetSave.ReadObject(r, Sim, maxItems, missingFields.ToArray(), ignoreFields.ToArray());
+                    Sim.ValidateDebugFactors();
                     // Les anciens anneaux visuels n'ont pas d'état d'onde réutilisable ; l'eau est conservée.
                     if (version < 20) Sim.tsunamis.Clear();
                     // L'humidité des sols est étalonnée à la génération sur la pluie de l'époque (CalibrateMoisture).
@@ -647,10 +650,11 @@ namespace LivingPlanet
                     Array.Copy(flows, view.FlowOn, flows.Length);
                     view.RestoreClock(savedDays, savedAngle);
                     view.Build();
+                    Sim.eventDays = () => view.vDays;
                     SetLoadPhase(1, 1f, "Planète prête");
                     cam.transform.SetPositionAndRotation(camPos, camRot);
                     cam.nearClipPlane = 0.5f;
-                    fpMode = false; flyT = 1f; tickAccum = 0f;
+                    fpMode = false; flyT = 1f; tickAccum = 0f; tickPhase = 0;
                     pauseMenu = false; toolTab = -1;
                     timeScale = 1f; paused = false;
                     planetSavePath = path;

@@ -84,7 +84,11 @@ namespace LivingPlanet
                         heightSum += S.Ground(c) + S.water[c];
                         Vector3 cellFlow = Vector3.zero;
                         if (S.IsOcean(c) && S.current != null) cellFlow += S.current[c];
-                        else for (int edge = 0; edge < 4; edge++) cellFlow += S.outW[c * 4 + edge] * G.Tan[c * 4 + edge];
+                        else for (int edge = 0; edge < 4; edge++)
+                        {
+                            cellFlow += S.outW[c * 4 + edge] * G.Tan[c * 4 + edge];
+                            cellFlow += S.outD[c * 4 + edge] * G.DiagTan[c * 4 + edge];
+                        }
                         Vector3 surge = S.TsunamiFlow(c);
                         cellFlow += surge;
                         surgeHeight += S.TsunamiElevation(c);
@@ -233,6 +237,8 @@ namespace LivingPlanet
             {
                 float o = S.outW[c * 4 + k];
                 if (o > most && G.Nbr[c * 4 + k] >= 0) { most = o; best = G.Nbr[c * 4 + k]; }
+                o = S.outD[c * 4 + k];
+                if (o > most && G.DiagNbr[c * 4 + k] >= 0) { most = o; best = G.DiagNbr[c * 4 + k]; }
             }
             return best;
         }
@@ -304,9 +310,9 @@ namespace LivingPlanet
                 Vector3 exit = onward ? (G.Dir[c] + G.Dir[d]).normalized : Vector3.Slerp(G.Dir[c], G.Dir[d], 0.8f);
                 float exitWidth = onward ? 0.5f * (width + RiverWidth(d)) : width * 1.3f;
                 bool fed = false;
-                for (int k = 0; k < 4; k++)
+                for (int k = 0; k < 8; k++)
                 {
-                    int u = G.Nbr[c * 4 + k];
+                    int u = k < 4 ? G.Nbr[c * 4 + k] : G.DiagNbr[c * 4 + k - 4];
                     if (u < 0 || !IsRiver(u) || Downstream(u) != c) continue;
                     fed = true;
                     AddRiverCurve(c, (G.Dir[u] + G.Dir[c]).normalized, 0.5f * (RiverWidth(u) + width), exit, exitWidth);

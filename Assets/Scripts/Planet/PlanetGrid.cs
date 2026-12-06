@@ -34,6 +34,9 @@ namespace LivingPlanet
         public readonly int[] Back;
         public readonly Vector3[] Tan;
         public readonly float[] Dist;
+        public readonly int[] DiagNbr, DiagBack, DiagSideA, DiagSideB;
+        public readonly Vector3[] DiagTan;
+        public readonly float[] DiagDist;
         public readonly float[] Area;
         public readonly Vector3[] EdgeFlux;
         public readonly Vector3[] VertDir;
@@ -52,6 +55,12 @@ namespace LivingPlanet
             Back = new int[CellCount * 4];
             Tan = new Vector3[CellCount * 4];
             Dist = new float[CellCount * 4];
+            DiagNbr = new int[CellCount * 4];
+            DiagBack = new int[CellCount * 4];
+            DiagSideA = new int[CellCount * 4];
+            DiagSideB = new int[CellCount * 4];
+            DiagTan = new Vector3[CellCount * 4];
+            DiagDist = new float[CellCount * 4];
             Area = new float[CellCount];
             EdgeFlux = new Vector3[CellCount * 4];
 
@@ -95,6 +104,48 @@ namespace LivingPlanet
                     t -= d * Vector3.Dot(t, d);
                     Tan[c * 4 + k] = t.sqrMagnitude > 1e-12f ? t.normalized : Vector3.zero;
                     Dist[c * 4 + k] = Radius * Mathf.Acos(Mathf.Clamp(Vector3.Dot(d, Dir[nb]), -1f, 1f));
+                }
+
+            var diagonal = new int[CellCount * 4];
+            for (int f = 0; f < 6; f++)
+                for (int j = 0; j < n; j++)
+                    for (int i = 0; i < n; i++)
+                    {
+                        int c = CellIndex(f, i, j);
+                        for (int k = 0; k < 4; k++)
+                            diagonal[c * 4 + k] = CellAt(f, i + ((k & 1) == 0 ? -1 : 1), j + (k < 2 ? -1 : 1));
+                    }
+            for (int c = 0; c < CellCount; c++)
+                for (int k = 0; k < 4; k++)
+                {
+                    int edge = c * 4 + k, nb = diagonal[edge];
+                    DiagNbr[edge] = DiagBack[edge] = -1;
+                    DiagSideA[edge] = DiagSideB[edge] = -1;
+                    if (nb < 0 || nb == c) continue;
+                    bool direct = false;
+                    for (int side = 0; side < 4; side++)
+                    {
+                        int intermediate = Nbr[c * 4 + side];
+                        if (intermediate == nb) direct = true;
+                        if (intermediate < 0) continue;
+                        for (int next = 0; next < 4; next++)
+                            if (Nbr[intermediate * 4 + next] == nb)
+                            {
+                                if (DiagSideA[edge] < 0) DiagSideA[edge] = intermediate;
+                                else DiagSideB[edge] = intermediate;
+                                break;
+                            }
+                    }
+                    if (direct || DiagSideA[edge] < 0) continue;
+                    for (int kk = 0; kk < 4; kk++)
+                        if (diagonal[nb * 4 + kk] == c)
+                        {
+                            DiagNbr[edge] = nb; DiagBack[edge] = kk;
+                            Vector3 tangent = Vector3.ProjectOnPlane(Dir[nb] - Dir[c], Dir[c]);
+                            DiagTan[edge] = tangent.normalized;
+                            DiagDist[edge] = Radius * Mathf.Acos(Mathf.Clamp(Vector3.Dot(Dir[c], Dir[nb]), -1f, 1f));
+                            break;
+                        }
                 }
 
             int vpf = VertsPerFace;

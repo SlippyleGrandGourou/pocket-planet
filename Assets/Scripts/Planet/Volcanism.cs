@@ -72,13 +72,13 @@ namespace LivingPlanet
             if (cell < 0 || cell >= M) return;
             for (int i = 0; i < volcanoes.Count; i++)
                 if (volcanoes[i].cell == cell) return;
-            power = Mathf.Clamp01(power);
+            power = Mathf.Clamp01(power * DebugFactor(DebugControl.VolcanoPower));
             float recharge = Mathf.Min(Mathf.Max(0f, 0.9f - magma[cell]), mantleSolid[cell] / MagmaSolidScale);
             mantleSolid[cell] -= recharge * MagmaSolidScale;
             magma[cell] += recharge;
             if (magma[cell] < 0.04f)
             {
-                Log("Éruption impossible : réservoir magmatique épuisé (" + Where(cell) + ")", cell);
+                Log("Éruption impossible : réservoir magmatique épuisé (" + Where(cell) + ")", cell, true);
                 return;
             }
             int total = 70 + (int)(230f * power);
@@ -86,7 +86,7 @@ namespace LivingPlanet
             newQuakes.Add(new QuakeEvent { dir = G.Dir[cell], mag = 4f + 2.5f * power });
             float explosivity = VolcanoExplosivity(cell);
             string kind = explosivity > 0.65f ? "stratovolcan" : (explosivity < 0.35f ? "volcan-bouclier" : "cône de scories");
-            Log("Éruption de " + kind + " (" + Where(cell) + ")", cell);
+            Log("Éruption de " + kind + " (" + Where(cell) + ")", cell, power >= 0.7f);
         }
 
         float VolcanoExplosivity(int c)

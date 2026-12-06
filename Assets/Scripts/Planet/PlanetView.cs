@@ -776,8 +776,8 @@ namespace LivingPlanet
             }
             if (ViewMode == 8)
             {
-                Color nc = Color.Lerp(new Color(0.55f, 0.45f, 0.3f), new Color(0.1f, 0.4f, 0.95f), S.GwFill(c));
-                nc = Color.Lerp(nc, new Color(0.9f, 0.9f, 0.2f), Mathf.Clamp01(S.Perm(c)) * 0.35f);
+                Color nc = Ramp(S.GwFill(c), new Color(0.55f, 0.40f, 0.25f),
+                    new Color(0.25f, 0.65f, 0.65f), new Color(0.08f, 0.22f, 0.85f));
                 if (g < S.SeaLevel) nc = new Color(0.05f, 0.1f, 0.25f);
                 return To32(nc);
             }
@@ -921,7 +921,7 @@ namespace LivingPlanet
             if (!declInit) { visDecl = S.Declination; declInit = true; }
             visDecl = S.AxialTilt * Mathf.Sin(2f * Mathf.PI * vDays / DaysPerYear);
             if (S.tick != lastTick) { lastTick = S.tick; MarkDirty(); }
-            bool hasTsunami = S.tsunamis.Count > 0;
+            bool hasTsunami = S.TsunamiVisible;
             if (hasTsunami || hadTsunami) MarkDirty();
             hadTsunami = hasTsunami;
             faceTimer += dt;
@@ -940,13 +940,18 @@ namespace LivingPlanet
             if (hasTsunami && TimeScale > 0f)
             {
                 waterFaceTimer += dt;
-                if (waterFaceTimer >= 0.07f)
+                if (waterFaceTimer >= 0.035f)
                 {
                     waterFaceTimer = 0f;
-                    for (int i = 0; i < 2; i++)
+                    // Une seule face par 35 ms, uniquement parmi celles qui contiennent l'onde : même coût
+                    // qu'avant, mais chaque face active se rafraîchit 2 à 6 fois plus souvent.
+                    for (int k = 0; k < 6; k++)
                     {
-                        RefreshWaterFace(nextWaterFace);
-                        nextWaterFace = (nextWaterFace + 1) % 6;
+                        int f = (nextWaterFace + k) % 6;
+                        if (!S.TsunamiTouchesFace(f)) continue;
+                        RefreshWaterFace(f);
+                        nextWaterFace = (f + 1) % 6;
+                        break;
                     }
                 }
             }

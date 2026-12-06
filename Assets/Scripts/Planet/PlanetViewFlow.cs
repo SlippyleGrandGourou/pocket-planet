@@ -61,7 +61,8 @@ namespace LivingPlanet
                     v = S.current[c]; mag = Mathf.Clamp01(v.magnitude / 0.5f); break;
                 case FlowWater:
                     if (g < S.SeaLevel) return false;
-                    for (int k = 0; k < 4; k++) v += S.outW[c * 4 + k] * G.Tan[c * 4 + k];
+                    for (int k = 0; k < 4; k++)
+                        v += S.outW[c * 4 + k] * G.Tan[c * 4 + k] + S.outD[c * 4 + k] * G.DiagTan[c * 4 + k];
                     mag = Mathf.Clamp01(S.flux[c] / 1f);
                     if (S.flux[c] < 0.06f) return false;
                     break;

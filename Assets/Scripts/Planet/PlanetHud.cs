@@ -62,6 +62,83 @@ namespace LivingPlanet
         const int MapWidth = 256, MapHeight = 144;
         float materialInfoRefresh;
         string materialInfo;
+        Rect debugSettingsRect;
+        Vector2 debugSettingsScroll;
+
+        void DebugHeader(ref float y, string text)
+        {
+            GUI.Label(new Rect(8f, y, 370f, 24f), "<b>" + text + "</b>", style);
+            y += 27f;
+        }
+
+        void DebugSlider(ref float y, string text, ref float value, float min, float max, string format = "0.0000")
+        {
+            GUI.Label(new Rect(8f, y, 235f, 24f), text + " : " + value.ToString(format), smallStyle);
+            value = GUI.HorizontalSlider(new Rect(245f, y + 5f, 120f, 20f), value,
+                Mathf.Min(min, value), Mathf.Max(max, value));
+            y += 27f;
+        }
+
+        void DebugFactorSlider(ref float y, string text, PlanetSim.DebugControl control)
+        {
+            DebugSlider(ref y, text + " ×", ref Sim.debugFactors[(int)control],
+                PlanetSim.DebugMinimum(control), PlanetSim.DebugMaximum(control), "0.00");
+        }
+
+        void DrawDebugSettings()
+        {
+            float width = Mathf.Min(400f, UiW - 20f);
+            float height = Mathf.Min(700f, UiH - 100f);
+            debugSettingsRect = new Rect(UiW - width - 10f, 70f, width, height);
+            GUI.Box(debugSettingsRect, GUIContent.none, box);
+            GUI.Label(new Rect(debugSettingsRect.x + 10f, debugSettingsRect.y + 5f, width - 85f, 25f), "Réglages de simulation (F12)", style);
+            if (GUI.Button(new Rect(debugSettingsRect.xMax - 70f, debugSettingsRect.y + 5f, 60f, 25f), "Fermer", btn))
+                showDebugSettings = false;
+            Rect viewport = new Rect(debugSettingsRect.x + 5f, debugSettingsRect.y + 36f, width - 10f, height - 42f);
+            debugSettingsScroll = GUI.BeginScrollView(viewport, debugSettingsScroll, new Rect(0f, 0f, 380f, 1100f));
+            float y = 0f;
+            DebugHeader(ref y, "Plaques et relief");
+            DebugSlider(ref y, "Vitesse cible des plaques", ref Sim.plateSpeed, 0f, 0.2f);
+            DebugSlider(ref y, "Soulèvement", ref Sim.orogeny, 0f, 0.004f);
+            DebugSlider(ref y, "Soulèvement (sans plaques)", ref Sim.uplift, 0f, 0.02f);
+            DebugSlider(ref y, "Affaissement des rifts", ref Sim.riftSink, 0f, 0.001f);
+            DebugFactorSlider(ref y, "Croissance des plis", PlanetSim.DebugControl.Folding);
+            DebugSlider(ref y, "Altération de la roche", ref Sim.weathering, 0f, 0.02f);
+            DebugSlider(ref y, "Lithification", ref Sim.LithifyRate, 0f, 0.01f);
+            DebugFactorSlider(ref y, "Circulation du magma", PlanetSim.DebugControl.Magma);
+            DebugHeader(ref y, "Eau et érosion");
+            DebugSlider(ref y, "Vitesse des rivières", ref Sim.kFlow, 0f, 1f);
+            DebugSlider(ref y, "Érosion fluviale et tsunami", ref Sim.erosionScale, 0f, 3f);
+            DebugSlider(ref y, "Érosion côtière", ref Sim.CoastalErode, 0f, 0.5f);
+            DebugSlider(ref y, "Érosion thermique", ref Sim.kThermal, 0f, 0.002f);
+            DebugFactorSlider(ref y, "Érosion éolienne", PlanetSim.DebugControl.WindErosion);
+            DebugFactorSlider(ref y, "Infiltration et nappe", PlanetSim.DebugControl.Groundwater);
+            DebugFactorSlider(ref y, "Courants marins", PlanetSim.DebugControl.Ocean);
+            DebugFactorSlider(ref y, "Glaces : gel et fonte", PlanetSim.DebugControl.Ice);
+            DebugSlider(ref y, "Fonte de la neige", ref Sim.meltRate, 0f, 0.1f);
+            DebugHeader(ref y, "Atmosphère et climat");
+            DebugFactorSlider(ref y, "Force du vent", PlanetSim.DebugControl.Wind);
+            DebugSlider(ref y, "Refroidissement en altitude", ref Sim.Lapse, 0f, 0.5f);
+            DebugSlider(ref y, "Transport d'humidité", ref Sim.advection, 0f, 0.8f);
+            DebugFactorSlider(ref y, "Intensité des précipitations", PlanetSim.DebugControl.Precipitation);
+            DebugSlider(ref y, "Évaporation", ref Sim.evapK, 0f, 0.05f);
+            DebugFactorSlider(ref y, "Évolution des nuages", PlanetSim.DebugControl.Clouds);
+            DebugFactorSlider(ref y, "Brassage des gaz", PlanetSim.DebugControl.GasMixing);
+            DebugHeader(ref y, "Vivant et catastrophes");
+            DebugFactorSlider(ref y, "Croissance de la végétation", PlanetSim.DebugControl.Vegetation);
+            DebugFactorSlider(ref y, "Vitesse des animaux", PlanetSim.DebugControl.AnimalSpeed);
+            DebugFactorSlider(ref y, "Rythme de vie des animaux", PlanetSim.DebugControl.AnimalLife);
+            DebugFactorSlider(ref y, "Évolution des ressources", PlanetSim.DebugControl.Resources);
+            DebugFactorSlider(ref y, "Propagation du feu", PlanetSim.DebugControl.FireSpread);
+            DebugFactorSlider(ref y, "Puissance des éruptions", PlanetSim.DebugControl.VolcanoPower);
+            DebugFactorSlider(ref y, "Taille des astéroïdes", PlanetSim.DebugControl.AsteroidSize);
+            DebugFactorSlider(ref y, "Séismes, éboulements et astéroïdes", PlanetSim.DebugControl.Hazards);
+            DebugFactorSlider(ref y, "Amplitude des tsunamis sismiques", PlanetSim.DebugControl.TsunamiAmplitude);
+            DebugFactorSlider(ref y, "Vitesse des tsunamis", PlanetSim.DebugControl.TsunamiSpeed);
+            if (GUI.Button(new Rect(8f, y + 8f, 360f, 28f), "Réinitialiser les multiplicateurs", btn))
+                for (int i = 0; i < Sim.debugFactors.Length; i++) Sim.debugFactors[i] = 1f;
+            GUI.EndScrollView();
+        }
 
         void ResetStats() { sClimate = sVeg = sFauna = sGeo = sRes = null; sampleAcc = 0f; longCounter = 0; materialInfo = null; }
 
@@ -640,7 +717,8 @@ namespace LivingPlanet
                 "  dépôt de sel " + Sim.waterState.deposit[c].ToString("0.00") + "  débit " + Sim.flux[c].ToString("0.00") + "  nuages " + Sim.cloud[c].ToString("0.00") + "\n" +
                 "Sol : " + PlanetSim.MatNames[Sim.SurfaceMaterial(c)] + "   roche : " + PlanetSim.RockNames[Sim.rockT[c]] +
                 (Sim.ore[c] != 0 ? " (" + PlanetSim.MatNames[Sim.ore[c]] + ")" : "") + "   couche " + Sim.sed[c].ToString("0.00") + "   fertilité " + Sim.Fertility(c).ToString("0.00") + "\n" +
-                "Nappe " + Sim.GwFill(c).ToString("0.00") + "  perméabilité " + Sim.Perm(c).ToString("0.00") + "  pression " + (1013f + Sim.pres[c] * 12f).ToString("0") + " hPa  vent " + Sim.wind[c].magnitude.ToString("0.0") + "\n" +
+                "Nappe " + (100f * Sim.GwFill(c)).ToString("0") + "%  niveau " + Sim.GwHead(c).ToString("0.0") +
+                "  perméabilité " + Sim.Perm(c).ToString("0.00") + "  pression " + (1013f + Sim.pres[c] * 12f).ToString("0") + " hPa  vent " + Sim.wind[c].magnitude.ToString("0.0") + "\n" +
                 "O2 " + Sim.o2[c].ToString("0.0") + "%  CO2 " + Sim.co2[c].ToString("0") + " ppm  CH4 " + Sim.ch4[c].ToString("0.0") + "  SO2 " + Sim.so2[c].ToString("0.0") + "   feux " + Sim.FireCount + "\n\n" +
                 "<b>Vivant</b>\nPlantes vivantes " + alive + " : feuillus " + ab[0] + ", conifères " + ab[1] + ", buissons " + ab[2] + ", palmiers " + ab[3] +
                 ", cactus " + ab[4] + ", baies " + ab[5] + ", roseaux " + ab[6] + ", algues " + ab[7] + "\n" +

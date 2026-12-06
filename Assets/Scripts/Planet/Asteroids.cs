@@ -55,6 +55,7 @@ namespace LivingPlanet
                 : kind == AstAir ? 0.5f + 0.7f * (float)rnd.NextDouble()
                 : 0.4f + 1.1f * (float)rnd.NextDouble();
             if (forcedSize > 0f) size = forcedSize;
+            size *= DebugFactor(DebugControl.AsteroidSize);
             float R = G.Radius;
             Vector3 n = G.Dir[targetCell];
             Vector3 t = Vector3.Cross(n, Vector3.up);
@@ -113,7 +114,7 @@ namespace LivingPlanet
             float mt = a.EnergyMt;
             string en = mt >= 1f ? mt.ToString("0") + " Mt" : (mt * 1000f).ToString("0") + " kt";
             if (first)
-                Log("☄ " + what + " détecté : ⌀ " + a.DiameterM.ToString("0") + " m, " + en + ", impact dans ~" + a.tti.ToString("0") + " s près de " + Where(a.predCell), a.predCell);
+                Log("☄ " + what + " détecté : ⌀ " + a.DiameterM.ToString("0") + " m, " + en + ", impact dans ~" + a.tti.ToString("0") + " s près de " + Where(a.predCell), a.predCell, a.kind == AstImpact && a.size >= 1.2f);
             else
                 Log("☄ " + what + " : trajectoire révisée, impact estimé près de " + Where(a.predCell) + " (~" + a.tti.ToString("0") + " s)", a.predCell);
             a.notifiedCell = a.predCell; a.notifyCool = 6f;
@@ -135,7 +136,7 @@ namespace LivingPlanet
             if (dt <= 0f) return;
             if (auto && asteroids.Count < 2)
             {
-                astTimer += dt * Mathf.Min(timeScale, 100f);
+                astTimer += dt * Mathf.Min(timeScale, 100f) * DebugFactor(DebugControl.Hazards);
                 if (astTimer > astNext) { astTimer = 0f; astNext = 48f * 60f * (0.5f + 5f * (float)rnd.NextDouble()); SpawnRandomAsteroid(rnd); }
             }
             float R = G.Radius;
@@ -320,7 +321,7 @@ namespace LivingPlanet
             newQuakes.Add(new QuakeEvent { dir = n, mag = 5f + a.size });
             airburstCount++;
             terrainDirty = true;
-            Log("EXPLOSION D'ASTÉROÏDE en altitude (" + Where(c) + ")", c);
+            Log("EXPLOSION D'ASTÉROÏDE en altitude (" + Where(c) + ")", c, a.size >= 1.2f);
         }
 
         void Impact(int c, Asteroid a, System.Random rnd)
@@ -330,6 +331,8 @@ namespace LivingPlanet
             float rw = AstRw(a.size);
             float depth = Mathf.Max(3f, rw * 0.28f);
             bool sea = Ground(c) < SeaLevel;
+            var impactSeaCells = sea ? new List<int>() : null;
+            var impactSeaSurfaces = sea ? new List<float>() : null;
 
             // Angle d'impact : un corps qui arrive presque à la verticale creuse un cratère circulaire
             // classique. Plus la trajectoire est rasante, plus le cratère s'étire dans l'axe de vol (vraie
@@ -356,9 +359,10 @@ namespace LivingPlanet
             float meltFactor = Mathf.Clamp01((a.size - 0.7f) / 2.3f);
             float meltFed = 0f;
 
-            // Part des éjectas reçue par une cellule du rebord. Pour un impact oblique, l'essentiel retombe du
-            // côté "aval" de la trajectoire (dans le sens du vol) plutôt que réparti également tout autour du
-            // cratère. Une seule formule pour le total (rimWeight) et pour le dépôt : le volume est conservé.
+            // Part des éjectas reçue par une cellule du rebord. Pour un impact oblique, tout retombe du côté
+            // "aval" (dans le sens du vol) : le rebord amont est ouvert (il s'annule à forte obliquité) et le
+            // rebord aval forme un bourrelet nettement plus haut. Une seule formule pour le total (rimWeight)
+            // et pour le dépôt : le volume est conservé.
             float RimShare(int cell, float x, float irregular)
             {
                 float k = (1f - Mathf.Abs(x - 1.1f) / 0.4f) * irregular;
@@ -367,18 +371,40 @@ namespace LivingPlanet
                 {
                     // G.Dir est sur la sphère unité : on passe en unités monde avant de comparer à rw.
                     float downrange = Vector3.Dot(G.Dir[cell] - n, along) * R;
-                    k *= 1f + 0.9f * obliquity * Mathf.Clamp(downrange / (rw * 0.6f), -0.6f, 1f);
+                    k *= Mathf.Max(0f, 1f + 1.2f * obliquity * Mathf.Clamp(downrange / (rw * elong * 0.5f), -1f, 1.2f));
                 }
                 return k;
             }
+            // Trace laissée sur le relief du côté d'arrivée : un sillon étroit qui s'amorce au bord amont
+            // du cratère et s'efface en s'éloignant, d'autant plus marqué que l'impact est rasant.
+            float grooveReach = rw * elong * 2.6f, grooveHalf = rw * 0.45f;
             for (int i = 0; i < M; i++)
             {
                 float dp = Vector3.Dot(G.Dir[i], n);
                 if (dp < cosMax) continue;
                 float x = EllipticalX(G.Dir[i], along, across, dp, R, rw, elong);
                 bool land = Ground(i) > SeaLevel;
+                if (sea && x < 1.5f && IsOcean(i))
+                {
+                    impactSeaCells.Add(i);
+                    impactSeaSurfaces.Add(Ground(i) + water[i]);
+                }
                 // irrégularité : évite un cratère/rebord parfaitement lisse et symétrique
                 float irregular = Mathf.Clamp(1f + 0.18f * Noise.Perlin(x * 2.2f + seed, Vector3.Dot(G.Dir[i], along) * 0.02f - seed, seed * 1.7f), 0.75f, 1.3f);
+
+                if (obliquity > 0.3f && x >= 0.85f)
+                {
+                    Vector3 offset = G.Dir[i] - n;
+                    float upstream = -Vector3.Dot(offset, along) * R, lateral = Mathf.Abs(Vector3.Dot(offset, across)) * R;
+                    if (upstream > 0f && upstream < grooveReach && lateral < grooveHalf)
+                    {
+                        float groove = depth * 0.5f * obliquity * (1f - lateral / grooveHalf) * (1f - upstream / grooveReach) * irregular;
+                        float fromSed = Mathf.Min(sed[i], groove);
+                        sed[i] -= fromSed;
+                        rock[i] -= groove - fromSed;
+                        excavated += groove * G.Area[i];
+                    }
+                }
 
                 if (x < 0.85f)
                 {
@@ -451,8 +477,9 @@ namespace LivingPlanet
             terrainDirty = true;
             string msg = "IMPACT D'ASTÉROÏDE (" + Where(c) + ")";
             if (meltFed > 0.15f) msg += " - le magma remonte et s'écoule du cratère";
-            if (sea && SpawnTsunami(c, Mathf.Min(10f, 4f + 5f * a.size))) msg += " - ALERTE TSUNAMI";
-            Log(msg, c);
+            bool tsunami = sea && SpawnImpactTsunami(c, Mathf.Min(10f, 4f + 5f * a.size), impactSeaCells, impactSeaSurfaces);
+            if (tsunami) msg += " - ALERTE TSUNAMI";
+            Log(msg, c, a.size >= 1.2f || tsunami);
         }
 
         // Distance radiale "équivalente" normalisée par rw, mais mesurée sur une ellipse étirée d'un facteur

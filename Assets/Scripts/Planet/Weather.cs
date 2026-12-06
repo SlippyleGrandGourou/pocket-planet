@@ -21,6 +21,7 @@ namespace LivingPlanet
             astFx.Clear();
             newQuakes.Clear();
             events.Clear();
+            alerts.Clear();
             lastStormLog = -100f;
         }
 
@@ -68,6 +69,7 @@ namespace LivingPlanet
         // appelé après chaque pas tectonique : la subduction, les rifts et les points chauds alimentent le magma
         void StepMagma(float stepScale)
         {
+            stepScale *= DebugFactor(DebugControl.Magma);
             Par.For(M, (s, e) =>
             {
                 for (int c = s; c < e; c++)
@@ -259,7 +261,7 @@ namespace LivingPlanet
                     if (destination == c) continue;
 
                     // Coefficient doublé (x4.4 par rapport au taux d'origine) pour rendre l'érosion éolienne visible.
-                    float removed = ErodeSoil(c, Mathf.Min(sed[c], 0.0066f * excess * excess * exposure * erodible));
+                    float removed = ErodeSoil(c, Mathf.Min(sed[c], 0.0066f * excess * excess * exposure * erodible * DebugFactor(DebugControl.WindErosion)));
                     if (removed <= 1e-7f) continue;
                     int mixOffset = c * 4;
                     float remaining = sed[c];

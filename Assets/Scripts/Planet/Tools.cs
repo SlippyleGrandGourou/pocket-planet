@@ -107,10 +107,10 @@ namespace LivingPlanet
             switch (kind)
             {
                 case 0: StartVolcano(c, 0.15f + 0.85f * intensity); break;
-                case 1: Quake(c, 4f + 4f * intensity, rnd); Log("Séisme provoqué (" + Where(c) + ")", c); break;
+                case 1: Quake(c, 4f + 4f * intensity, rnd); break;
                 case 2: SpawnAsteroid(intensity < 0.15f ? AstBurn : (intensity < 0.4f ? AstAir : AstImpact), c, rnd, 0.1f + 3.4f * intensity * intensity); break;
                 case 3: StartFire(c, 0.6f + 2.4f * intensity); Log("Incendie déclenché (" + Where(c) + ")", c); break;
-                case 4: if (SpawnTsunami(c, 1.5f + 6f * intensity)) Log("Tsunami déclenché (" + Where(c) + ")", c); break;
+                case 4: if (SpawnTsunami(c, 1.5f + 6f * intensity)) Log("Tsunami déclenché (" + Where(c) + ")", c, true); break;
                 case 5: Landslide(c, 3f + 14f * intensity); Log("Éboulement provoqué (" + Where(c) + ")", c); break;
                 default:
                     Region(c, 3 + (int)(8 * intensity));

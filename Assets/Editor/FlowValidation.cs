@@ -146,6 +146,138 @@ public static class FlowValidation
         Near(water, Weighted(air, air.hum, air.rainNow) * air.rainK, "Area-weighted atmospheric water");
     }
 
+    static void DiagonalDrainage()
+    {
+        var s = new PlanetSim(new PlanetGrid(12, 56.25f));
+        for (int c = 0; c < s.M; c++) s.rock[c] = 9f;
+        int source = s.G.CellIndex(0, 5, 5), edge = source * 4 + 3;
+        int diagonal = s.G.DiagNbr[edge];
+        Check(diagonal == s.G.CellIndex(0, 6, 6) &&
+            s.G.DiagNbr[diagonal * 4 + s.G.DiagBack[edge]] == source, "Diagonal edge is not reciprocal");
+        int crossFace = 0;
+        for (int c = 0; c < s.M; c++)
+            for (int k = 0; k < 4; k++)
+            {
+                int e = c * 4 + k, n = s.G.DiagNbr[e];
+                if (n < 0) continue;
+                Check(s.G.DiagBack[e] >= 0 && s.G.DiagNbr[n * 4 + s.G.DiagBack[e]] == c,
+                    "Diagonal edge is not reciprocal at cell " + c);
+                if (c / (s.G.N * s.G.N) != n / (s.G.N * s.G.N)) crossFace++;
+            }
+        Check(crossFace > 0, "Diagonal drainage did not cross cube faces");
+        s.rock[source] = 10f; s.rock[diagonal] = 1f;
+        s.water[source] = 2f; s.susp[source] = 0.2f; s.waterState.salt[source] = 0.01f;
+        double water = Weighted(s, s.water, s.snow);
+        double salt = Weighted(s, s.waterState.salt, s.waterState.deposit);
+        double sediment = Weighted(s, s.rock, s.sed, s.susp);
+        s.StepHydro();
+        Check(s.outD[edge] > 0f && s.water[diagonal] > 0f, "Water did not flow diagonally");
+        Near(water, Weighted(s, s.water, s.snow, s.evap), "Diagonal water");
+        Near(salt, Weighted(s, s.waterState.salt, s.waterState.deposit), "Diagonal salt");
+        Near(sediment, Weighted(s, s.rock, s.sed, s.susp), "Diagonal sediment");
+
+        var blocked = new PlanetSim(s.G);
+        for (int c = 0; c < blocked.M; c++) blocked.rock[c] = 20f;
+        blocked.rock[source] = 10f; blocked.rock[diagonal] = 1f; blocked.water[source] = 2f;
+        blocked.StepHydro();
+        Check(blocked.outD[edge] == 0f && blocked.water[diagonal] == 0f, "Diagonal flow crossed a ridge");
+
+        var joining = new PlanetSim(s.G);
+        for (int c = 0; c < joining.M; c++) joining.rock[c] = 20f;
+        joining.rock[source] = 10f; joining.water[source] = 0.5f;
+        int first = s.G.Nbr[source * 4], second = s.G.Nbr[source * 4 + 1];
+        joining.rock[first] = joining.rock[second] = 10.4f;
+        joining.flux[first] = 1f;
+        joining.StepHydro();
+        Check(joining.outW[source * 4] > joining.outW[source * 4 + 1] * 1.5f,
+            "Runoff did not favor the existing downstream channel");
+    }
+
+    static void GroundwaterHeadAndSprings()
+    {
+        var s = new PlanetSim(new PlanetGrid(12, 56.25f));
+        for (int c = 0; c < s.M; c++)
+        {
+            s.rock[c] = 10f;
+            s.rockT[c] = PlanetSim.Sandstone;
+        }
+        int source = s.G.CellIndex(0, 5, 5), uphill = s.G.Nbr[source * 4 + 1];
+        s.rock[uphill] = 10.1f;
+        s.gw[source] = s.GwCapacity(source) * 0.8f;
+        s.gw[uphill] = 0.01f;
+        double before = Weighted(s, s.water, s.gw);
+        s.StepGroundwater();
+        Check(s.gw[uphill] > 0.01f, "Groundwater did not follow hydraulic head toward higher terrain");
+        Near(before, Weighted(s, s.water, s.gw, s.evap), "Groundwater head transfer");
+
+        var spring = new PlanetSim(s.G);
+        for (int c = 0; c < spring.M; c++) spring.rock[c] = 10f;
+        spring.gw[source] = spring.GwCapacity(source) + 1f;
+        before = Weighted(spring, spring.water, spring.gw);
+        spring.StepGroundwater();
+        Check(spring.water[source] > 0f && spring.gw[source] <= spring.GwCapacity(source),
+            "An oversaturated aquifer did not form a spring");
+        Near(before, Weighted(spring, spring.water, spring.gw, spring.evap), "Groundwater spring");
+
+        var fresh = new PlanetSim(s.G);
+        var salty = new PlanetSim(s.G);
+        foreach (var aquifer in new[] { fresh, salty })
+        {
+            for (int c = 0; c < aquifer.M; c++) aquifer.rock[c] = 10f;
+            aquifer.water[source] = 1f; aquifer.temp[source] = 10f;
+        }
+        salty.waterState.salt[source] = PlanetSim.OceanSalinity;
+        fresh.StepGroundwater(); salty.StepGroundwater();
+        Check(fresh.gw[source] > 0f && salty.gw[source] == 0f,
+            "Fresh infiltration or saltwater exclusion failed");
+        Near(Weighted(fresh, fresh.water, fresh.gw, fresh.evap), Weighted(salty, salty.water, salty.gw, salty.evap),
+            "Fresh and saline groundwater budgets");
+    }
+
+    static void DebugWaterAndAsteroids()
+    {
+        var grid = new PlanetGrid(12, 56.25f);
+        var normal = new PlanetSim(grid);
+        var stopped = new PlanetSim(grid);
+        int c = grid.CellIndex(0, 5, 5);
+        foreach (var s in new[] { normal, stopped })
+        {
+            for (int i = 0; i < s.M; i++) s.rock[i] = 10f;
+            s.water[c] = 1f; s.temp[c] = 10f;
+        }
+        stopped.debugFactors[(int)PlanetSim.DebugControl.Groundwater] = 0f;
+        normal.StepGroundwater(); stopped.StepGroundwater();
+        Check(normal.gw[c] > 0f && stopped.gw[c] == 0f, "Groundwater debug control did not stop infiltration");
+        Near(Weighted(normal, normal.water, normal.gw, normal.evap),
+            Weighted(stopped, stopped.water, stopped.gw, stopped.evap), "Debug groundwater balance");
+
+        stopped.debugFactors[(int)PlanetSim.DebugControl.AsteroidSize] = 1.5f;
+        normal.SpawnAsteroid(PlanetSim.AstImpact, c, new System.Random(5), 1f);
+        stopped.SpawnAsteroid(PlanetSim.AstImpact, c, new System.Random(5), 1f);
+        Check(Mathf.Abs(normal.asteroids[0].size - 1f) < 0.0001f &&
+            Mathf.Abs(stopped.asteroids[0].size - 1.5f) < 0.0001f,
+            "Asteroid debug control did not change impactor size");
+    }
+
+    static void DebugTsunamiSpeed()
+    {
+        var grid = new PlanetGrid(32, 150f);
+        var normal = new PlanetSim(grid);
+        var fast = new PlanetSim(grid);
+        int source = grid.CellIndex(0, 16, 16);
+        foreach (var s in new[] { normal, fast })
+            for (int c = 0; c < s.M; c++) { s.rock[c] = -20f; s.water[c] = 20f; }
+        fast.debugFactors[(int)PlanetSim.DebugControl.TsunamiSpeed] = 1.5f;
+        double before = Weighted(normal, normal.water);
+        Check(normal.SpawnTsunami(source, 7f) && fast.SpawnTsunami(source, 7f), "Could not start debug speed test");
+        for (int i = 0; i < 10; i++) { normal.StepTsunamis(0.1f); fast.StepTsunamis(0.1f); }
+        float difference = 0f;
+        for (int c = 0; c < normal.M; c++) difference += Mathf.Abs(normal.water[c] - fast.water[c]);
+        Check(difference > 0.1f, "Tsunami speed control did not change wave propagation");
+        Near(before, Weighted(normal, normal.water), "Normal debug tsunami water");
+        Near(before, Weighted(fast, fast.water), "Accelerated debug tsunami water");
+    }
+
     static void TsunamiRunup()
     {
         var g = new PlanetGrid(32, 150f);
@@ -186,6 +318,7 @@ public static class FlowValidation
         for (int i = 0; i < 500; i++)
         {
             s.StepTsunamis(0.1f);
+            if (i == 20) TsunamiSaveContinuation(s);
             peak = Mathf.Max(peak, s.water[coast]);
             minSoil = Mathf.Min(minSoil, s.sed[coast]);
             maxSuspension = Mathf.Max(maxSuspension, s.susp[coast]);
@@ -208,8 +341,6 @@ public static class FlowValidation
         Check(sedimentError < Math.Max(0.001, movableSediment * 0.0001),
             "Tsunami sediment balance error: " + sedimentError);
         Debug.Log("Tsunami coastal peak " + peak + ", retreat " + lateMinimum);
-        TsunamiSaveContinuation(s);
-
         var separated = new PlanetSim(g);
         for (int c = 0; c < separated.M; c++) separated.rock[c] = 30f;
         for (int j = 10; j <= 22; j++)
@@ -224,8 +355,142 @@ public static class FlowValidation
         Check(separated.water[isolatedSea] == 10f, "Tsunami source transferred water across land");
     }
 
+    static void TsunamiOpenSea()
+    {
+        var g = new PlanetGrid(64, 600f);
+        var s = new PlanetSim(g);
+        for (int c = 0; c < s.M; c++)
+        {
+            s.rock[c] = -41f; s.sed[c] = 1f; s.water[c] = 40f;
+            s.mix[c * 4 + PlanetSim.Sand] = 1f;
+            s.waterState.salt[c] = 40f * PlanetSim.OceanSalinity;
+        }
+        int source = g.CellIndex(0, 32, 32), far = -1;
+        for (int c = 0; c < s.M && far < 0; c++)
+            if (Mathf.Abs(Vector3.Angle(g.Dir[source], g.Dir[c]) * Mathf.Deg2Rad * g.Radius - 600f) < g.CellSize * 0.5f) far = c;
+        double water = Weighted(s, s.water), salt = Weighted(s, s.waterState.salt);
+        Check(far >= 0 && s.SpawnTsunami(source, 7f), "Could not start open-sea tsunami");
+        float arrival = -1f, time = 0f;
+        while (s.tsunamis.Count > 0)
+        {
+            Check(time < 100f, "Tsunami lasted more than 100 seconds");
+            s.StepTsunamis(0.1f);
+            time += 0.1f;
+            if (arrival < 0f && Mathf.Abs(s.TsunamiElevation(far)) > 0.05f) arrival = time;
+        }
+        Debug.Log("Open-sea tsunami arrival " + arrival);
+        Check(arrival > 27f && arrival < 33f,
+            "Tsunami did not propagate at the former open-sea speed: " + arrival);
+        float roughest = 0f;
+        for (int c = 0; c < s.M; c++)
+        {
+            roughest = Mathf.Max(roughest, Mathf.Abs(s.Ground(c) + s.water[c]));
+            Check(s.Ground(c) == -40f, "Tsunami scoured a deep sea bed at cell " + c);
+        }
+        Check(roughest < 0.3f, "Tsunami left the open sea rough: " + roughest);
+        Near(water, Weighted(s, s.water), "Open-sea tsunami water");
+        Near(salt, Weighted(s, s.waterState.salt), "Open-sea tsunami salt");
+    }
+
+    static void ObliqueImpactCrater()
+    {
+        var s = new PlanetSim(new PlanetGrid(64, 600f));
+        for (int c = 0; c < s.M; c++) { s.rock[c] = 20f; s.water[c] = 0f; }
+        int source = s.G.CellIndex(0, 32, 32);
+        Vector3 n = s.G.Dir[source];
+        Vector3 along = Vector3.ProjectOnPlane(s.G.Tan[source * 4], n).normalized;
+        Vector3 across = Vector3.Cross(n, along).normalized;
+        float tilt = 75f * Mathf.Deg2Rad;
+        var asteroid = new Asteroid { size = 0.5f, vel = -n * Mathf.Cos(tilt) + along * Mathf.Sin(tilt) };
+        typeof(PlanetSim).GetMethod("Impact", Private).Invoke(s, new object[] { source, asteroid, new System.Random(7) });
+        float rw = s.G.CellSize * (2.5f + 5f * 0.5f), length = rw * 2.4f;
+        float downRim = 0f, upRim = 0f, trench = 0f;
+        for (int c = 0; c < s.M; c++)
+        {
+            Vector3 d = s.G.Dir[c] - n;
+            float up = -Vector3.Dot(d, along) * s.G.Radius, lateral = Mathf.Abs(Vector3.Dot(d, across)) * s.G.Radius;
+            float delta = s.rock[c] + s.sed[c] - 20f;
+            if (lateral > rw * 0.3f) continue;
+            if (up < -0.9f * length && up > -1.4f * length) downRim = Mathf.Max(downRim, delta);
+            if (up > 0.9f * length && up < 1.4f * length) upRim = Mathf.Max(upRim, delta);
+            if (up > 1.4f * length && up < 2f * length) trench = Mathf.Min(trench, delta);
+        }
+        Debug.Log("Oblique crater downRim=" + downRim + " upRim=" + upRim + " trench=" + trench);
+        Check(downRim > 1f, "Oblique impact has no raised downrange rim: " + downRim);
+        Check(upRim < downRim * 0.35f, "Oblique impact uprange rim is not open: " + upRim + " vs " + downRim);
+        Check(trench < -0.5f, "Oblique impact left no trace on the arrival side: " + trench);
+    }
+
+    static void TsunamiImpactCrater()
+    {
+        var s = new PlanetSim(new PlanetGrid(64, 600f));
+        for (int c = 0; c < s.M; c++)
+        {
+            s.rock[c] = -40f; s.water[c] = 40f;
+            s.waterState.salt[c] = 40f * PlanetSim.OceanSalinity;
+        }
+        int source = s.G.CellIndex(0, 32, 32);
+        double water = Weighted(s, s.water), salt = Weighted(s, s.waterState.salt);
+        var asteroid = new Asteroid { size = 1.5f, vel = -s.G.Dir[source] };
+        typeof(PlanetSim).GetMethod("Impact", Private).Invoke(s, new object[] { source, asteroid, new System.Random(123) });
+        Check(s.tsunamis.Count == 1, "Ocean impact did not create a tsunami");
+        for (int c = 0; c < s.M; c++)
+            Check(s.water[c] == 40f, "Impact added a separate water impulse at cell " + c);
+        float initial = -s.TsunamiElevation(source);
+        Check(initial > 5f, "Impact crater depression was not included in the tsunami");
+        TsunamiSaveContinuation(s);
+        for (int i = 0; i < 400; i++) s.StepTsunamis(0.1f);
+        float residual = Mathf.Abs(s.Ground(source) + s.water[source]);
+        Debug.Log("Impact tsunami depression " + initial + " -> " + residual);
+        Check(residual < initial * 0.5f, "Impact crater left a persistent water depression: " + initial + " -> " + residual);
+        Near(water, Weighted(s, s.water, s.gw, s.snow), "Impact tsunami water");
+        Near(salt, Weighted(s, s.waterState.salt, s.waterState.deposit), "Impact tsunami salt");
+    }
+
+    static void ImpactWaveAtFastSimulation()
+    {
+        var grid = new PlanetGrid(32, 300f);
+        var normal = new PlanetSim(grid);
+        var fast = new PlanetSim(grid);
+        int source = grid.CellIndex(0, 16, 16);
+        foreach (var s in new[] { normal, fast })
+        {
+            for (int c = 0; c < s.M; c++)
+            {
+                s.rock[c] = -40f; s.water[c] = 40f;
+                s.waterState.salt[c] = 40f * PlanetSim.OceanSalinity;
+            }
+            s.rainK = s.snowK = s.evapK = s.erosionScale = 0f;
+            var asteroid = new Asteroid { size = 1.5f, vel = -grid.Dir[source] };
+            typeof(PlanetSim).GetMethod("Impact", Private).Invoke(s, new object[] { source, asteroid, new System.Random(123) });
+        }
+        for (int i = 0; i < 400; i++)
+        {
+            normal.StepHydro();
+            for (int j = 0; j < 10; j++) fast.StepHydro();
+            normal.StepTsunamis(0.1f); fast.StepTsunamis(0.1f);
+        }
+        float maxDifference = 0f, residual = -1f, nearResidual = 0f;
+        int residualCell = -1;
+        for (int c = 0; c < normal.M; c++)
+        {
+            maxDifference = Mathf.Max(maxDifference, Mathf.Abs(normal.water[c] - fast.water[c]));
+            float excursion = Mathf.Abs(fast.Ground(c) + fast.water[c] - fast.SeaLevel);
+            float distance = Vector3.Angle(grid.Dir[source], grid.Dir[c]) * Mathf.Deg2Rad * grid.Radius;
+            if (distance < grid.CellSize * 20f) nearResidual = Mathf.Max(nearResidual, excursion);
+            if (excursion > residual) { residual = excursion; residualCell = c; }
+        }
+        Debug.Log("Accelerated impact tsunami maximum residual " + residual +
+            " ground=" + fast.Ground(residualCell) + " water=" + fast.water[residualCell] +
+            " distance=" + Vector3.Angle(grid.Dir[source], grid.Dir[residualCell]) * Mathf.Deg2Rad * grid.Radius +
+            " near=" + nearResidual);
+        Check(maxDifference < 0.25f, "Accelerated hydrology distorted the impact tsunami: " + maxDifference);
+        Check(nearResidual < 3f, "Impact left a large persistent water ring: " + nearResidual);
+    }
+
     static void TsunamiSaveContinuation(PlanetSim s)
     {
+        Check(s.tsunamis.Count > 0, "Save continuation requires an active tsunami");
         var save = typeof(PlanetSim).Assembly.GetType("LivingPlanet.PlanetSave");
         var write = save.GetMethod("WriteObject");
         var read = save.GetMethod("ReadObject");
@@ -252,7 +517,7 @@ public static class FlowValidation
                 Mathf.Abs(s.waterState.salt[c] - copy.waterState.salt[c]) < 0.00001f,
                 "Active tsunami diverged after saving at cell " + c);
 
-        string[] missing = { "tsunamiBase", "tsunamiMomentum", "tsunamiActive", "tsunamiAccum" };
+        string[] missing = { "tsunamiBase", "tsunamiMomentum", "tsunamiActive", "tsunamiAccum", "outD", "debugFactors" };
         var fields = (FieldInfo[])save.GetMethod("Fields", BindingFlags.Static | BindingFlags.NonPublic)
             .Invoke(null, new object[] { typeof(PlanetSim) });
         var writeValue = save.GetMethod("WriteValue", BindingFlags.Static | BindingFlags.NonPublic);
@@ -270,7 +535,12 @@ public static class FlowValidation
             }
             stream.Position = 0;
             using (var reader = new BinaryReader(stream))
-                read.Invoke(null, new object[] { reader, new PlanetSim(s.G), s.M * 8 + 1024, missing, null });
+            {
+                var legacy = new PlanetSim(s.G);
+                read.Invoke(null, new object[] { reader, legacy, s.M * 8 + 1024, missing, null });
+                foreach (float factor in legacy.debugFactors)
+                    Check(factor == 1f, "An old save did not retain the default debug settings");
+            }
         }
     }
 
@@ -315,6 +585,94 @@ public static class FlowValidation
         Near(water, Weighted(s, s.water, s.snow), "Coupled tsunami water");
         Near(salt, Weighted(s, s.waterState.salt, s.waterState.deposit), "Coupled tsunami salt");
         Near(sediment, Weighted(s, s.rock, s.sed, s.susp), "Coupled tsunami sediment");
+    }
+
+    static PlanetSim SettlingPlanet(out int source)
+    {
+        var s = new PlanetSim(new PlanetGrid(64, 600f));
+        s.ApplyAge(4.5f);
+        s.Generate(920332882);
+        var random = new System.Random(123);
+        for (int i = 0; i < 3 * PlanetSim.TicksPerYear; i++)
+        {
+            s.StepClimate(); s.StepOcean(1000f); s.StepHydro(); s.StepGroundwater();
+            s.StepIce(random); s.StepGeology(); s.StepLithification();
+            s.StepTectonics(1000f); s.StepCoastline(); s.tick++;
+        }
+        s.rainK = s.snowK = s.evapK = 0f;
+        source = -1;
+        float best = float.MaxValue;
+        for (int c = 0; c < s.M; c++)
+        {
+            s.temp[c] = 0f;
+            if (!s.IsOcean(c) || s.water[c] < 20f) continue;
+            // L'océan le plus proche d'une terre émergée donne un tsunami qui atteint les côtes.
+            float distance = float.MaxValue;
+            for (int k = 0; k < 4; k++)
+            {
+                int n = s.G.Nbr[c * 4 + k];
+                if (n >= 0 && !s.IsOcean(n)) distance = 0f;
+            }
+            if (distance < best) { best = distance; source = c; }
+        }
+        return s;
+    }
+
+    static void TsunamiLandSettling(int hydroPerStep)
+    {
+        int source;
+        var s = SettlingPlanet(out source);
+        var before = (float[])s.water.Clone();
+        float seaBefore = s.SeaLevel;
+        Check(source >= 0 && s.SpawnTsunami(source, 9f), "Could not start settling tsunami");
+        float time = 0f;
+        while (s.tsunamis.Count > 0 && time < 400f)
+        {
+            for (int j = 0; j < hydroPerStep; j++) { s.StepHydro(); s.StepCoastline(); }
+            s.StepTsunamis(0.1f);
+            time += 0.1f;
+        }
+        for (int phase = 0; phase < 5; phase++)
+        {
+            double landExcess = 0d, seaExcess = 0d;
+            float maxLand = 0f, maxSea = 0f;
+            for (int c = 0; c < s.M; c++)
+            {
+                float rise = s.water[c] - before[c];
+                if (s.Ground(c) > seaBefore + 0.5f)
+                {
+                    if (rise > 0f) landExcess += rise * (double)s.G.Area[c];
+                    maxLand = Mathf.Max(maxLand, rise);
+                }
+                else if (s.IsOcean(c)) maxSea = Mathf.Max(maxSea, Mathf.Abs(s.Ground(c) + s.water[c] - s.SeaLevel));
+            }
+            int hills = 0, wet = 0; float maxDrop = 0f; double hillVol = 0d;
+            for (int c = 0; c < s.M; c++)
+            {
+                if (s.Ground(c) <= seaBefore + 0.5f || s.water[c] - before[c] < 0.05f) continue;
+                wet++;
+                float surface = s.Ground(c) + s.water[c], low = surface;
+                for (int k = 0; k < 4; k++)
+                {
+                    int n = s.G.Nbr[c * 4 + k];
+                    if (n >= 0) low = Mathf.Min(low, s.Ground(n) + s.water[n]);
+                }
+                float drop = Mathf.Min(surface - low, s.water[c]);
+                if (drop > 0.05f) { hills++; hillVol += drop * (double)s.G.Area[c]; maxDrop = Mathf.Max(maxDrop, drop); }
+            }
+            Debug.Log("HILLS hydro/step=" + hydroPerStep + " phase=" + phase + " wet=" + wet + " hills=" + hills +
+                " vol=" + hillVol.ToString("F1") + " maxDrop=" + maxDrop.ToString("F2") + " active=" + s.tsunamis.Count);
+            if (phase == 0) Check(maxDrop < 0.3f, "Tsunami left a water hill on land (hydro/step=" + hydroPerStep + ", t=" + time.ToString("F1") + "): " + maxDrop);
+            Debug.Log("SETTLING hydro/step=" + hydroPerStep + " phase=" + phase + " time=" + time.ToString("F1") +
+                " landExcess=" + landExcess.ToString("F1") + " maxLandRise=" + maxLand.ToString("F2") + " maxSea=" + maxSea.ToString("F2"));
+            for (int i = 0; i < 100; i++) { s.StepHydro(); s.StepCoastline(); }
+        }
+    }
+
+    public static void RunTsunamiSettling()
+    {
+        TsunamiLandSettling(1);
+        TsunamiLandSettling(20);
     }
 
     static void CoastlineWaterLevel()
@@ -1014,11 +1372,99 @@ public static class FlowValidation
         Debug.Log("DRAINAGE VALIDATION PASSED");
     }
 
+    public static void RunWaterRegressions()
+    {
+        DiagonalDrainage();
+        GroundwaterHeadAndSprings();
+        DebugWaterAndAsteroids();
+        DebugTsunamiSpeed();
+        RunTsunami();
+    }
+
     public static void RunTsunami()
     {
         TsunamiRunup();
+        TsunamiOpenSea();
+        TsunamiImpactCrater();
+        ObliqueImpactCrater();
+        ImpactWaveAtFastSimulation();
         TsunamiHydroStability();
         Debug.Log("TSUNAMI VALIDATION PASSED");
+    }
+
+    public static void RunEvents()
+    {
+        var s = new PlanetSim(new PlanetGrid(12, 56.25f));
+        s.tectonics = false;
+        for (int c = 0; c < s.M; c++) s.rock[c] = 10f;
+        var rnd = new System.Random(42);
+        float eventDays = 11.99f;
+        s.eventDays = () => eventDays;
+
+        s.Quake(0, 6.4f, rnd);
+        Check(s.events.Count == 1 && s.alerts.Count == 0, "Moderate earthquake was not recorded quietly");
+        Check(s.events[0].year == 1 && s.events[0].day == 12, "Event date is incorrect before year rollover");
+        eventDays = 12f;
+        s.Quake(0, 6.5f, rnd);
+        Check(s.events.Count == 2 && s.alerts.Count == 1, "Strong earthquake did not trigger an alert");
+        Check(s.events[0].year == 1 && s.events[0].day == 12 &&
+            s.events[1].year == 2 && s.events[1].day == 1 &&
+            s.alerts[0].year == 2 && s.alerts[0].day == 1, "Event date changed or did not follow the displayed clock");
+        var eventText = typeof(PlanetWorld).GetMethod("EventText", BindingFlags.Static | BindingFlags.NonPublic);
+        Check(((string)eventText.Invoke(null, new object[] { s.events[1] })).StartsWith("Année 2 · Jour 1"),
+            "Event label does not show its date");
+        var iconVisible = typeof(PlanetWorld).GetMethod("EventIconVisible", BindingFlags.Static | BindingFlags.NonPublic);
+        Check(!(bool)iconVisible.Invoke(null, new object[] { 0f, 1f, 100f }) &&
+            (bool)iconVisible.Invoke(null, new object[] { 10f, 10f, 100f }) &&
+            !(bool)iconVisible.Invoke(null, new object[] { 87f, 10f, 100f }),
+            "Partially clipped event icons remain visible");
+        s.SpawnAsteroid(PlanetSim.AstImpact, 0, rnd, 1.19f);
+        Check(s.alerts.Count == 1, "Small asteroid triggered an alert");
+        s.SpawnAsteroid(PlanetSim.AstImpact, 0, rnd, 1.2f);
+        Check(s.alerts.Count == 2, "Large asteroid did not trigger an alert");
+        s.Disaster(1, 0, 0.1f, rnd);
+        Check(s.events.Count == 5 && s.alerts.Count == 2, "Manual earthquake was duplicated or alerted");
+
+        var log = typeof(PlanetSim).GetMethod("Log", Private);
+        for (int i = 0; i < 110; i++) log.Invoke(s, new object[] { "Event " + i, 0, false });
+        Check(s.events.Count == 100 && s.events[0].text == "Event 10", "Event history is not bounded or ordered");
+        Check(s.alerts.Count == 2, "Quiet events displaced important alerts");
+
+        var save = typeof(PlanetSim).Assembly.GetType("LivingPlanet.PlanetSave");
+        var fields = (FieldInfo[])save.GetMethod("Fields", BindingFlags.Static | BindingFlags.NonPublic)
+            .Invoke(null, new object[] { typeof(PlanetSim) });
+        Check(Array.Exists(fields, f => f.Name == "events") && !Array.Exists(fields, f => f.Name == "alerts"),
+            "Transient alerts changed the save format");
+        var eventFields = (FieldInfo[])save.GetMethod("Fields", BindingFlags.Static | BindingFlags.NonPublic)
+            .Invoke(null, new object[] { typeof(EventMsg) });
+        Check(!Array.Exists(eventFields, f => f.Name == "year" || f.Name == "day"), "Event dates changed the save format");
+        var copy = new PlanetSim(s.G);
+        using (var stream = new MemoryStream())
+        {
+            using (var writer = new BinaryWriter(stream, System.Text.Encoding.UTF8, true))
+                save.GetMethod("WriteObject").Invoke(null, new object[] { writer, s });
+            stream.Position = 0;
+            using (var reader = new BinaryReader(stream))
+                save.GetMethod("ReadObject").Invoke(null, new object[] { reader, copy, s.M * 8 + 1024, null, null });
+        }
+        Check(copy.events.Count == 100 && copy.alerts.Count == 0, "Event save round trip failed");
+        s.ClearTransientEffectsAfterLoad();
+        Check(s.events.Count == 0 && s.alerts.Count == 0, "Transient events survived loading");
+
+        var sea = new PlanetSim(s.G);
+        sea.tectonics = false;
+        for (int c = 0; c < sea.M; c++) { sea.rock[c] = -10f; sea.water[c] = 10f; }
+        sea.Quake(0, 6f, rnd);
+        Check(sea.tsunamis.Count == 1 && sea.alerts.Exists(e => e.text.Contains("ALERTE TSUNAMI")),
+            "Tsunami from a lower-magnitude earthquake did not trigger an alert");
+        var volcanic = new PlanetSim(s.G);
+        volcanic.StartVolcano(0, 0.69f);
+        volcanic.StartVolcano(1, 0.7f);
+        Check(volcanic.events.Count == 2 && volcanic.alerts.Count == 1, "Volcano alert threshold is incorrect");
+        for (int i = 0; i < 6; i++) log.Invoke(volcanic, new object[] { "Alert " + i, 0, true });
+        Check(volcanic.alerts.Count == 4 && volcanic.alerts[0].text == "Alert 2",
+            "Important alerts are not bounded or ordered");
+        Debug.Log("EVENT VALIDATION PASSED");
     }
 
     public static void Run()
@@ -1027,7 +1473,14 @@ public static class FlowValidation
         SedimentTransport(false, false);
         SedimentTransport(true, true);
         AreaWeightedTransfers();
+        DiagonalDrainage();
+        GroundwaterHeadAndSprings();
+        DebugWaterAndAsteroids();
+        DebugTsunamiSpeed();
         TsunamiRunup();
+        TsunamiOpenSea();
+        TsunamiImpactCrater();
+        ImpactWaveAtFastSimulation();
         TsunamiHydroStability();
         CoastlineWaterLevel();
         SpeedIndependentPhysics();

@@ -48,6 +48,13 @@ public static class TectonicValidation
         return result;
     }
 
+    static double SolidWithMantle(PlanetSim s)
+    {
+        double result = Solid(s);
+        for (int c = 0; c < s.M; c++) result += s.mantleSolid[c] * (double)s.G.Area[c];
+        return result;
+    }
+
     static void StepWorld(PlanetSim s, System.Random random, bool geology)
     {
         s.StepClimate();
@@ -1136,8 +1143,193 @@ public static class TectonicValidation
         Check(effect > 0.001f, "Extended zone did not produce folding");
     }
 
+    static void LocalFoldReference()
+    {
+        var s = FoldBoundaryPlanet(PlanetSim.BoundaryKind.Collision, false, true);
+        var seed = (float[])typeof(PlanetSim).GetField("foldSeed", Private).GetValue(s);
+        Array.Clear(seed, 0, seed.Length);
+        int high = s.G.CellIndex(0, 31, 24), low = s.G.CellIndex(0, 31, 40);
+        int sample = s.G.CellIndex(0, 28, 40);
+        seed[high] = seed[low] = 1f;
+        s.rock[high] = 150f; s.rock[low] = 80f;
+        typeof(PlanetSim).GetMethod("ComputeFoldZone", Private).Invoke(s, null);
+        var peak = (float[])typeof(PlanetSim).GetField("foldPeak", Private).GetValue(s);
+        Check(Mathf.Abs(peak[sample] - 80f) < 0.01f, "Fold used a distant summit instead of its closest boundary relief");
+    }
+
+    static void FoldOrigins()
+    {
+        var s = FoldBoundaryPlanet(PlanetSim.BoundaryKind.Collision, false, true);
+        var seed = (float[])typeof(PlanetSim).GetField("foldSeed", Private).GetValue(s);
+        Array.Clear(seed, 0, seed.Length);
+        for (int j = 8; j < 56; j++)
+        {
+            int c = s.G.CellIndex(0, 31, j);
+            seed[c] = 1f;
+            s.rock[c] = 80f + 30f * Mathf.Cos(j * Mathf.PI * 0.5f);
+        }
+        typeof(PlanetSim).GetMethod("ComputeFoldZone", Private).Invoke(s, null);
+        var origins = (float[])typeof(PlanetSim).GetField("foldOrigins", Private).GetValue(s);
+        var spur = (float[])typeof(PlanetSim).GetField("foldSpur", Private).GetValue(s);
+        int peaks = 0, passes = 0, skipped = 0, extended = 0;
+        for (int j = 10; j < 54; j += 2)
+        {
+            int c = s.G.CellIndex(0, 31, j);
+            if (origins[c] == 0f) { skipped++; continue; }
+            if (j % 4 == 0) peaks++; else passes++;
+            if (spur[s.G.CellIndex(0, 28, j)] > 0f) extended++;
+        }
+        Check(peaks > 0 && passes > 0 && skipped > 0 && extended > 0,
+            "Fold spurs did not select and extend from some peaks and passes");
+        var ceiling = typeof(PlanetSim).GetMethod("FoldCeiling", BindingFlags.Static | BindingFlags.NonPublic);
+        float near = (float)ceiling.Invoke(null, new object[] { 10f, 100f, 1f, 130f });
+        float far = (float)ceiling.Invoke(null, new object[] { 10f, 100f, 0.4f, 30f });
+        Check(Mathf.Abs(near - 112f) < 0.001f && far < near,
+            "Mountain fold ceiling was not 102% of its local relief or did not decrease away from it");
+    }
+
+    static void FoldSpurGrows()
+    {
+        var shaped = FoldBoundaryPlanet(PlanetSim.BoundaryKind.Collision, false, true);
+        var control = FoldBoundaryPlanet(PlanetSim.BoundaryKind.Collision, false, true);
+        int origin = shaped.G.CellIndex(0, 31, 32), target = shaped.G.CellIndex(0, 28, 32);
+        foreach (var s in new[] { shaped, control })
+        {
+            var zone = (float[])typeof(PlanetSim).GetField("foldZone", Private).GetValue(s);
+            var peak = (float[])typeof(PlanetSim).GetField("foldPeak", Private).GetValue(s);
+            var anchors = (int[])typeof(PlanetSim).GetField("foldAnchor", Private).GetValue(s);
+            var band = (float[])typeof(PlanetSim).GetField("foldBandpass", Private).GetValue(s);
+            var spur = (float[])typeof(PlanetSim).GetField("foldSpur", Private).GetValue(s);
+            Array.Clear(band, 0, band.Length); Array.Clear(spur, 0, spur.Length);
+            for (int c = 0; c < s.M; c++) { zone[c] = 1f; peak[c] = 150f; anchors[c] = origin; }
+            s.rock[origin] = 150f;
+        }
+        var selected = (float[])typeof(PlanetSim).GetField("foldSpur", Private).GetValue(shaped);
+        for (int i = 23; i <= 30; i++) selected[shaped.G.CellIndex(0, i, 32)] = 1f;
+        double before = Solid(shaped);
+        for (int i = 0; i < 30; i++) { Move(shaped, 0.2f); Move(control, 0.2f); }
+        Check(shaped.Ground(target) > control.Ground(target) + 0.1f, "Selected fold spur did not grow from its boundary");
+        Check(Math.Abs(Solid(shaped) - before) < Math.Abs(before) * 0.00002, "Fold spur changed crust volume");
+    }
+
+    static void FoldValleyProximity()
+    {
+        var near = FoldBoundaryPlanet(PlanetSim.BoundaryKind.Collision, false, true);
+        var far = FoldBoundaryPlanet(PlanetSim.BoundaryKind.Collision, false, true);
+        int crest = near.G.CellIndex(0, 24, 32);
+        int valley = near.G.CellIndex(0, 25, 32);
+        int distant = near.G.CellIndex(0, 42, 32);
+        foreach (var s in new[] { near, far })
+        {
+            var zone = (float[])typeof(PlanetSim).GetField("foldZone", Private).GetValue(s);
+            var band = (float[])typeof(PlanetSim).GetField("foldBandpass", Private).GetValue(s);
+            var anchor = (int[])typeof(PlanetSim).GetField("foldAnchor", Private).GetValue(s);
+            for (int c = 0; c < s.M; c++)
+            {
+                s.plate[c] = 0; s.rock[c] = 100f; s.sed[c] = 0f; s.magmaInflation[c] = 0f;
+                s.conv[c] = s.rift[c] = 0f; zone[c] = 1f; band[c] = 0f;
+                anchor[c] = s == near ? c : distant;
+            }
+            s.rock[crest] = 100f; s.rock[valley] = 20f;
+            band[crest] = 10f; band[valley] = -10f;
+        }
+        double beforeNear = Solid(near), beforeFar = Solid(far);
+        for (int i = 0; i < 5; i++) { Move(near, 0.2f); Move(far, 0.2f); }
+        float nearHeight = near.Ground(valley), farHeight = far.Ground(valley);
+        Debug.Log($"FOLD VALLEYS near={nearHeight:F2} far={farHeight:F2}");
+        Check(nearHeight > farHeight + 0.1f, "Valley floors did not rise according to distance from the chain");
+        Check(Math.Abs(Solid(near) - beforeNear) < Math.Abs(beforeNear) * 0.00002 &&
+            Math.Abs(Solid(far) - beforeFar) < Math.Abs(beforeFar) * 0.00002, "Valley uplift changed crust volume");
+    }
+
+    static void SubmergedFoldValleys()
+    {
+        var s = FoldBoundaryPlanet(PlanetSim.BoundaryKind.Collision, false, true);
+        var far = FoldBoundaryPlanet(PlanetSim.BoundaryKind.Collision, false, true);
+        int crest = s.G.CellIndex(0, 22, 32);
+        int valley = s.G.CellIndex(0, 27, 32);
+        int distant = s.G.CellIndex(0, 60, 32);
+        foreach (var planet in new[] { s, far })
+        {
+            var zone = (float[])typeof(PlanetSim).GetField("foldZone", Private).GetValue(planet);
+            var band = (float[])typeof(PlanetSim).GetField("foldBandpass", Private).GetValue(planet);
+            var anchor = (int[])typeof(PlanetSim).GetField("foldAnchor", Private).GetValue(planet);
+            for (int c = 0; c < planet.M; c++)
+            {
+                planet.plate[c] = 0; planet.rock[c] = 100f; planet.sed[c] = 0f; planet.magmaInflation[c] = 0f;
+                planet.conv[c] = planet.rift[c] = 0f; zone[c] = 1f; band[c] = 0f;
+                anchor[c] = planet == s ? c : distant;
+            }
+            for (int j = 28; j <= 36; j++)
+                for (int i = 23; i <= 31; i++)
+                {
+                    int c = planet.G.CellIndex(0, i, j);
+                    planet.rock[c] = -40f; planet.water[c] = 40f; band[c] = -10f;
+                }
+            band[crest] = 10f;
+        }
+        double before = SolidWithMantle(s), farBefore = SolidWithMantle(far);
+        for (int i = 0; i < 80; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        float ridge = s.Ground(crest) - s.SeaLevel;
+        float floor = s.Ground(valley) - s.SeaLevel;
+        Debug.Log($"SUBMERGED FOLD ridge={ridge:F2} valley={floor:F2} ratio={floor / ridge:F3}");
+        Check(ridge > 0f && floor > -30f, "Submerged fold valley did not rise significantly: " + floor);
+        for (int i = 0; i < 80; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        ridge = s.Ground(crest) - s.SeaLevel;
+        floor = s.Ground(valley) - s.SeaLevel;
+        Debug.Log($"SUBMERGED FOLD LATER ridge={ridge:F2} valley={floor:F2} ratio={floor / ridge:F3}");
+        for (int i = 0; i < 80; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        ridge = s.Ground(crest) - s.SeaLevel;
+        floor = s.Ground(valley) - s.SeaLevel;
+        Debug.Log($"SUBMERGED FOLD FINAL ratio={floor / ridge:F3}");
+        Check(Math.Abs(SolidWithMantle(s) - before) < Math.Abs(before) * 0.00002 &&
+            Math.Abs(SolidWithMantle(far) - farBefore) < Math.Abs(farBefore) * 0.00002,
+            "Submerged valley uplift changed crust volume");
+        Check(ridge > 0f && floor / ridge >= 0.45f && floor / ridge <= 0.75f,
+            "Submerged valley did not continue rising toward its nearby ridge: " + floor / ridge);
+        for (int i = 0; i < 160; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        ridge = s.Ground(crest) - s.SeaLevel;
+        floor = s.Ground(valley) - s.SeaLevel;
+        float farRatio = (far.Ground(valley) - far.SeaLevel) / (far.Ground(crest) - far.SeaLevel);
+        Debug.Log($"SUBMERGED FOLD NEAR/FAR ratios={floor / ridge:F3}/{farRatio:F3}");
+        Check(ridge > 0f && floor / ridge >= 0.60f && floor / ridge <= 0.75f &&
+            farRatio >= 0.45f && farRatio < floor / ridge - 0.05f,
+            "Distant submerged valley did not rise less than the nearby valley: " + farRatio);
+    }
+
+    public static void RunSubmergedFoldValleys()
+    {
+        SubmergedFoldValleys();
+    }
+
+    static void CollisionCliffTransition()
+    {
+        var collision = MakePlanet();
+        var control = MakePlanet();
+        int peak = collision.G.CellIndex(0, 8, 8), neighbor = collision.G.Nbr[peak * 4 + 1];
+        foreach (var s in new[] { collision, control })
+        {
+            Array.Clear((float[])typeof(PlanetSim).GetField("rate", Private).GetValue(s), 0, PlanetSim.PlateCount);
+            s.plateSpeed = 0f;
+            for (int c = 0; c < s.M; c++) { s.rock[c] = 20f; s.sed[c] = 0f; s.magmaInflation[c] = 0f; }
+            s.rock[peak] = 120f; s.plate[neighbor] = 1;
+        }
+        collision.conv[peak] = collision.conv[neighbor] = 1f;
+        double before = Solid(collision);
+        Move(collision, 0.05f); Move(control, 0.05f);
+        float collisionDrop = collision.Ground(peak) - collision.Ground(neighbor);
+        float controlDrop = control.Ground(peak) - control.Ground(neighbor);
+        Check(collisionDrop < controlDrop, "Collision boundary did not soften the cliff");
+        Check(Math.Abs(Solid(collision) - before) < Math.Abs(before) * 0.000002, "Collision smoothing changed crust volume");
+    }
+
     public static void RunMountainRegressions()
     {
+        LocalFoldReference();
+        FoldOrigins();
+        FoldSpurGrows();
+        FoldValleyProximity();
+        CollisionCliffTransition();
         FoldMountainReach();
         MountainCrestProfile();
         MountainCrestProfile(128);
@@ -1196,7 +1388,8 @@ public static class TectonicValidation
         float valley = summit, closest = float.NaN;
         for (int x = peak + 1; x < 50; x++)
         {
-            float g = mountain.Ground(mountain.G.CellIndex(0, x, 32));
+            int cell = mountain.G.CellIndex(0, x, 32);
+            float g = mountain.Ground(cell);
             valley = Mathf.Min(valley, g);
             if (g > valley + 8f && g >= mountain.Ground(mountain.G.CellIndex(0, x - 1, 32)) &&
                 g > mountain.Ground(mountain.G.CellIndex(0, x + 1, 32)))
@@ -1206,9 +1399,11 @@ public static class TectonicValidation
             }
         }
         float ratio = (closest - mountain.SeaLevel) / (summit - mountain.SeaLevel);
-        Debug.Log($"COASTAL FOLD summit={summit:F2} fold={closest:F2} ratio={ratio:F3}");
-        Check(!float.IsNaN(closest) && closest > mountain.SeaLevel && ratio >= 0.85f,
-            "The nearest coastal fold did not emerge and reach 85% of its mountain");
+        Debug.Log($"COASTAL FOLD summit={summit:F2} fold={closest:F2} valley={valley:F2} ratio={ratio:F3} valleyRatio={(valley - mountain.SeaLevel) / (closest - mountain.SeaLevel):F3}");
+        Check(!float.IsNaN(closest) && closest > mountain.SeaLevel && ratio >= 0.95f && ratio <= 1.02f,
+            "The nearest coastal fold did not reach 95–102% of its mountain: " + ratio);
+        float valleyRatio = (valley - mountain.SeaLevel) / (closest - mountain.SeaLevel);
+        Check(valleyRatio >= 0.45f && valleyRatio <= 0.75f, "Coastal fold valley is outside 45–75% of its ridge: " + valleyRatio);
         double after = Solid(mountain);
         for (int c = 0; c < mountain.M; c++) after += mountain.mantleSolid[c] * (double)mountain.G.Area[c];
         Check(Math.Abs(after - before) < Math.Abs(before) * 0.00002, "Coastal folding changed solid volume");
@@ -1243,6 +1438,11 @@ public static class TectonicValidation
         GrowingRiftOcean();
         CoastalMountainFolds();
         Debug.Log("EVOLUTION REGRESSIONS PASSED");
+    }
+
+    public static void RunCoastalMountainFolds()
+    {
+        CoastalMountainFolds();
     }
 
     static void SectorCollapse()

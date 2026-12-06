@@ -38,7 +38,7 @@ namespace LivingPlanet
                     tgt = Mathf.Max(tgt, Mathf.Clamp01(rainNow[c] * 60f));
                     tgt = Mathf.Max(tgt, Mathf.Min(1f, ash[c]));
                     float cl = cloud[c];
-                    cloud[c] = cl + (tgt - cl) * (tgt > cl ? 0.15f : 0.1f);
+                    cloud[c] = cl + (tgt - cl) * Mathf.Clamp01((tgt > cl ? 0.15f : 0.1f) * DebugFactor(DebugControl.Clouds));
                 }
             });
         }

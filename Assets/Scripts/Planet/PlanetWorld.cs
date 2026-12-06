@@ -22,7 +22,7 @@ namespace LivingPlanet
         public float ageGyr = 4.5f;        // âge initial de la planète (milliards d'années)
         public float yearSeconds = 48f * 60f * DaysPerYear;
         public int spinupTicks = 250;
-        public float tickBudgetMs = 20f;
+        public float tickBudgetMs = 12f;
         public bool autoVolcanoes = true, autoAsteroids = true;
 
         public PlanetGrid Grid;
@@ -38,7 +38,7 @@ namespace LivingPlanet
         bool mainMenu = true, pauseMenu, generating;
         // Statistiques (plein écran, depuis le menu pause) et infos (surcouche légère, touche dédiée) :
         // deux affichages désormais indépendants du panneau "Options" qui a disparu (voir item 5).
-        bool showStats, showInfo, showCellDebug;
+        bool showStats, showInfo, showCellDebug, showDebugSettings;
         bool statsSinceStart = true;
         int resIdx = 2, radIdx = 1;
         static readonly float[] RadOptions = { 600f, 1200f, 2000f, 3000f, 4000f };
@@ -68,6 +68,7 @@ namespace LivingPlanet
         }
         void SetLoadPhase(int phase, float t, string text) { loadPhase = phase; loadPhaseT[phase] = Mathf.Clamp01(t); status = text; }
         float tickAccum;
+        int tickPhase;
         float fps = 60f;
         float lastTickMs;
         float effTicks, effTimer, effSpeed;
@@ -87,6 +88,8 @@ namespace LivingPlanet
         Vector3 flyFromPos, flyToPos;
         Quaternion flyFromRot, flyToRot;
         Rect eventsRect, dialRect, infoRect;
+        bool showEvents;
+        Vector2 eventsScroll;
 
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void Bootstrap()
@@ -236,12 +239,15 @@ namespace LivingPlanet
             }
             Sim.tick = 0;
             Sim.newQuakes.Clear();
+            Sim.events.Clear();
+            Sim.alerts.Clear();
             sampleAcc = 0f;
             SetLoadPhase(3, 1f, "Historique préchargé");
             SetLoadPhase(4, 0f, "Construction du rendu...");
             yield return null;
             view = new PlanetView(this, cam);
             view.Build();
+            Sim.eventDays = () => view.vDays;
             SetLoadPhase(4, 1f, "Planète prête");
 
             camPos = new Vector3(0.35f, 0.25f, 1f).normalized * (radius + 300f + radius * 0.75f);
@@ -274,13 +280,21 @@ namespace LivingPlanet
                 if (tickAccum > 6f) tickAccum = 6f;
                 var sw = Stopwatch.StartNew();
                 int done = 0;
-                while (tickAccum >= 1f)
+                while (tickPhase > 0 || tickAccum >= 1f)
                 {
-                    StepOnce();
-                    TickStats(yearSeconds / PlanetSim.TicksPerYear);
-                    done++;
-                    tickAccum -= 1f;
-                    if (sw.Elapsed.TotalMilliseconds > tickBudgetMs) { tickAccum = Mathf.Min(tickAccum, 1f); break; }
+                    StepPhase(tickPhase++);
+                    if (tickPhase >= PhaseCount)
+                    {
+                        tickPhase = 0;
+                        TickStats(yearSeconds / PlanetSim.TicksPerYear);
+                        done++;
+                        tickAccum -= 1f;
+                    }
+                    if (sw.Elapsed.TotalMilliseconds > tickBudgetMs)
+                    {
+                        if (tickAccum > 2f) tickAccum = 2f;
+                        break;
+                    }
                 }
                 lastTickMs = (float)sw.Elapsed.TotalMilliseconds;
                 effTicks += done;
@@ -320,29 +334,47 @@ namespace LivingPlanet
             if (ready) { view.DrawPlants(); }
         }
 
+        // Un tick est découpé en phases exécutées dans le même ordre que StepOnce ; en accéléré, la boucle
+        // principale les répartit sur plusieurs images au lieu de figer l'affichage pendant un tick entier.
+        const int PhaseFauna = 13, PhaseGas = PhaseFauna + FaunaSubstepsPerTick, PhaseCount = PhaseGas + 3;
+
         void StepOnce()
         {
-            Sim.StepClimate();
-            Sim.StepOcean(timeScale);
-            Sim.StepHydro(); Sim.StepGroundwater();
-            Sim.StepIce(rnd);
-            Sim.StepGeology();
-            Sim.StepLithification();
-            Sim.StepTectonics(timeScale);
-            Sim.StepCoastline();
-            Sim.StepWeather(rnd);
-            if (Sim.tick % 4 == 0) Sim.StepClouds();
-            Sim.StepFire();
-            float day = (Sim.tick % PlanetSim.TicksPerYear) * (DaysPerYear / PlanetSim.TicksPerYear);
-            float angle = InitialDayAngle + 2f * Mathf.PI * day;
-            float declination = Sim.Declination;
-            float cosDeclination = Mathf.Cos(declination);
-            Fauna.sunDir = new Vector3(cosDeclination * Mathf.Cos(angle), Mathf.Sin(declination), -cosDeclination * Mathf.Sin(angle));
-            float days = DaysPerYear / PlanetSim.TicksPerYear / FaunaSubstepsPerTick;
-            for (int i = 0; i < FaunaSubstepsPerTick; i++) Fauna.Step(days * FaunaSecondsPerDay, days);
-            if (Sim.tick % 5 == 0) Sim.StepGas();
-            Sim.StepHazards(rnd);
-            Sim.tick++;
+            for (int p = 0; p < PhaseCount; p++) StepPhase(p);
+        }
+
+        void StepPhase(int p)
+        {
+            switch (p)
+            {
+                case 0: Sim.StepClimate(); return;
+                case 1: Sim.StepOcean(timeScale); return;
+                case 2: Sim.StepHydro(); return;
+                case 3: Sim.StepGroundwater(); return;
+                case 4: Sim.StepIce(rnd); return;
+                case 5: Sim.StepGeology(); return;
+                case 6: Sim.StepLithification(); return;
+                case 7: Sim.StepTectonics(timeScale); return;
+                case 8: Sim.StepCoastline(); return;
+                case 9: Sim.StepWeather(rnd); return;
+                case 10: if (Sim.tick % 4 == 0) Sim.StepClouds(); return;
+                case 11: Sim.StepFire(); return;
+                case 12:
+                    float day = (Sim.tick % PlanetSim.TicksPerYear) * (DaysPerYear / PlanetSim.TicksPerYear);
+                    float angle = InitialDayAngle + 2f * Mathf.PI * day;
+                    float declination = Sim.Declination;
+                    float cosDeclination = Mathf.Cos(declination);
+                    Fauna.sunDir = new Vector3(cosDeclination * Mathf.Cos(angle), Mathf.Sin(declination), -cosDeclination * Mathf.Sin(angle));
+                    return;
+            }
+            if (p < PhaseGas)
+            {
+                float days = DaysPerYear / PlanetSim.TicksPerYear / FaunaSubstepsPerTick;
+                Fauna.Step(days * FaunaSecondsPerDay, days);
+                return;
+            }
+            if (p == PhaseGas) { if (Sim.tick % 5 == 0) Sim.StepGas(); return; }
+            if (p == PhaseGas + 1) { Sim.StepHazards(rnd); Sim.tick++; return; }
             if (Sim.tick % 10 == 0) Eco.Step(10f / PlanetSim.TicksPerYear);
             if (autoVolcanoes) Sim.MaybeRandomEruption(rnd);
         }
@@ -374,6 +406,7 @@ namespace LivingPlanet
                 else pauseMenu = !pauseMenu;
             }
             if (pauseMenu) return;
+            if (kb.f12Key.wasPressedThisFrame) showDebugSettings = !showDebugSettings;
             if (kb.pKey.wasPressedThisFrame) paused = !paused;
             if (kb.rightBracketKey.wasPressedThisFrame || kb.equalsKey.wasPressedThisFrame || kb.numpadPlusKey.wasPressedThisFrame) StepSpeed(1);
             if (kb.leftBracketKey.wasPressedThisFrame || kb.minusKey.wasPressedThisFrame || kb.numpadMinusKey.wasPressedThisFrame) StepSpeed(-1);
@@ -692,7 +725,7 @@ namespace LivingPlanet
         static readonly string[] ViewIcons = { "🌍", "🌡", "💧", "⛰", "🧩", "🌋", "🪨", "💨", "🚰", "🌀", "🌊", "🏜" };
         static readonly string[] ToggleNames = { "Plantes", "Nuages", "Scattering atmosphérique" };
         static readonly string[] ToggleIcons = { "🌿", "☁", "✨" };
-        GUIStyle style, btn, title, box, evBtn, iconBtn, tooltip;
+        GUIStyle style, btn, title, box, evBtn, eventHistoryBtn, iconBtn, tooltip;
         // Variantes de `style` utilisées à chaque image : créées une fois, pas à chaque événement d'interface.
         GUIStyle wrapStyle, infoStyle, centerStyle, centerBoldStyle, statusStyle, smallStyle;
 
@@ -708,7 +741,7 @@ namespace LivingPlanet
             p.y = Screen.height - p.y;
             p /= uiScale;
             return toolRect.Contains(p) || toolbarRect.Contains(p) || eventsRect.Contains(p) || mapPanelRect.Contains(p) ||
-                dialRect.Contains(p) || infoRect.Contains(p);
+                dialRect.Contains(p) || infoRect.Contains(p) || debugSettingsRect.Contains(p);
         }
 
         void DrawEvents()
@@ -716,18 +749,67 @@ namespace LivingPlanet
             eventsRect = new Rect(0, 0, 0, 0);
             if (pauseMenu) return;
             float now = Time.realtimeSinceStartup;
-            float y = 15f;
-            for (int i = Sim.events.Count - 1; i >= 0; i--)
+            float width = Mathf.Min(420f, Mathf.Max(150f, dialRect.xMin - 25f));
+            float top = dialRect.xMin < 175f ? dialRect.yMax + 6f : 15f;
+            float y = top;
+            if (GUI.Button(new Rect(15f, y, width, 28f), showEvents ? "Événements récents ▲" : "Événements récents ▼", btn))
+                showEvents = !showEvents;
+            y += 32f;
+            for (int i = showEvents ? -1 : Sim.alerts.Count - 1; i >= 0; i--)
             {
-                var e = Sim.events[i];
+                var e = Sim.alerts[i];
                 if (now - e.t > 45f) continue;
-                string text = e.text.StartsWith("☄ ") ? e.text.Substring(2) : e.text;
-                string label = EventSymbol(text) + " " + text;
-                float width = Mathf.Min(Mathf.Min(420f, UiW * 0.48f), evBtn.CalcSize(new GUIContent(label)).x + 18f);
-                if (GUI.Button(new Rect(15, y, width, 25), label, evBtn) && e.cell >= 0) FocusOn(e.cell);
-                y += 27f;
+                string label = EventLabel(e);
+                float height = Mathf.Clamp(evBtn.CalcHeight(new GUIContent(label), width), 25f, 66f);
+                if (GUI.Button(new Rect(15f, y, width, height), label, evBtn) && e.cell >= 0) FocusOn(e.cell);
+                y += height + 2f;
             }
-            if (y > 15f) eventsRect = new Rect(15, 15, Mathf.Min(420f, UiW * 0.48f), y - 15f);
+            if (showEvents)
+            {
+                float height = Mathf.Min(360f, Mathf.Max(70f, UiH - y - 120f));
+                var panel = new Rect(15f, y, width, height);
+                FillRect(panel, new Color(0f, 0f, 0f, 0.8f));
+                if (Sim.events.Count == 0)
+                    GUI.Label(new Rect(panel.x + 8f, panel.y + 8f, width - 16f, 25f), "Aucun événement récent.", style);
+                else
+                {
+                    float contentWidth = width - 26f, contentHeight = 0f;
+                    for (int i = Sim.events.Count - 1; i >= 0; i--)
+                        contentHeight += Mathf.Max(28f, eventHistoryBtn.CalcHeight(new GUIContent(EventText(Sim.events[i])), contentWidth)) + 2f;
+                    var viewport = new Rect(panel.x + 4f, panel.y + 4f, width - 8f, height - 8f);
+                    eventsScroll = GUI.BeginScrollView(viewport, eventsScroll, new Rect(0f, 0f, contentWidth, contentHeight));
+                    float rowY = 0f;
+                    for (int i = Sim.events.Count - 1; i >= 0; i--)
+                    {
+                        var e = Sim.events[i];
+                        string label = EventText(e);
+                        float rowHeight = Mathf.Max(28f, eventHistoryBtn.CalcHeight(new GUIContent(label), contentWidth));
+                        if (GUI.Button(new Rect(0f, rowY, contentWidth, rowHeight), label, eventHistoryBtn) && e.cell >= 0) FocusOn(e.cell);
+                        if (EventIconVisible(rowY, eventsScroll.y, viewport.height))
+                            GUI.Label(new Rect(4f, rowY, 24f, 24f), EventSymbol(e.text), style);
+                        rowY += rowHeight + 2f;
+                    }
+                    GUI.EndScrollView();
+                }
+                y += height;
+            }
+            eventsRect = new Rect(15f, top, width, y - top);
+        }
+
+        static string EventLabel(EventMsg e)
+        {
+            return EventSymbol(e.text) + " " + EventText(e);
+        }
+
+        static bool EventIconVisible(float rowY, float scrollY, float viewportHeight)
+        {
+            return rowY >= scrollY && rowY + 24f <= scrollY + viewportHeight;
+        }
+
+        static string EventText(EventMsg e)
+        {
+            string text = e.text.StartsWith("☄ ") ? e.text.Substring(2) : e.text;
+            return "Année " + e.year + " · Jour " + e.day + " — " + text;
         }
 
         static string EventSymbol(string text)
@@ -750,9 +832,11 @@ namespace LivingPlanet
             btn = new GUIStyle(GUI.skin.button) { fontSize = 15, richText = true };
             title = new GUIStyle(style) { fontSize = 34, alignment = TextAnchor.MiddleCenter };
             box = new GUIStyle(GUI.skin.box);
-            evBtn = new GUIStyle(GUI.skin.button) { fontSize = 12, alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip };
+            evBtn = new GUIStyle(GUI.skin.button) { fontSize = 12, alignment = TextAnchor.MiddleLeft, clipping = TextClipping.Clip, wordWrap = true };
             evBtn.normal.textColor = new Color(1f, 0.75f, 0.4f);
             evBtn.hover.textColor = Color.white;
+            eventHistoryBtn = new GUIStyle(evBtn);
+            eventHistoryBtn.padding.left += 24;
             iconBtn = new GUIStyle(GUI.skin.button) { fontSize = 20, alignment = TextAnchor.MiddleCenter, richText = false, padding = new RectOffset(0, 0, 0, 0) };
             tooltip = new GUIStyle(style) { fontSize = 12, alignment = TextAnchor.MiddleCenter, richText = false };
             tooltip.normal.textColor = Color.white;
@@ -1039,6 +1123,14 @@ namespace LivingPlanet
 
         static readonly string[] Cardinals = { "N", "NE", "E", "SE", "S", "SO", "O", "NO" };
 
+        internal static void DateFromDays(float days, out int year, out int day)
+        {
+            int totalDays = Mathf.Max(0, Mathf.FloorToInt(days));
+            int daysPerYear = (int)DaysPerYear;
+            year = totalDays / daysPerYear + 1;
+            day = totalDays % daysPerYear + 1;
+        }
+
         // cellule sous la souris (mode dieu)
         int PickMouse()
         {
@@ -1057,8 +1149,7 @@ namespace LivingPlanet
             float lon = Mathf.Atan2(d.z, d.x) * Mathf.Rad2Deg;
             int dpy = (int)DaysPerYear;
             float vd = view.vDays;
-            int year = Mathf.FloorToInt(vd / dpy);
-            int day = Mathf.Clamp(Mathf.FloorToInt(vd - year * dpy), 0, dpy - 1) + 1;
+            DateFromDays(vd, out int year, out int day);
             int season = Mathf.Min(3, (day - 1) / 3);
             if (lat < 0f) season = (season + 2) % 4;
             float sunA = Mathf.Atan2(view.SunDir.z, view.SunDir.x);
@@ -1077,7 +1168,7 @@ namespace LivingPlanet
             GUI.color = old;
             var center = centerStyle;
             string hemi = lat >= 0f ? "N" : "S";
-            string head = "Année " + (year + 1) + "  ·  Jour " + day + "/" + dpy + "  ·  <b>" + SeasonNames[season] + "</b>  ·  " + hh.ToString("00") + ":" + mm.ToString("00");
+            string head = "Année " + year + "  ·  Jour " + day + "/" + dpy + "  ·  <b>" + SeasonNames[season] + "</b>  ·  " + hh.ToString("00") + ":" + mm.ToString("00");
             GUI.Label(new Rect(x0, y0 + 2f, w, 26f), head, center);
             string sub = (fpMode ? "Position" : "Pointeur") + " : " + Mathf.Abs(lat).ToString("0") + "°" + hemi + "  " + Mathf.Abs(lon).ToString("0") + "°" + (lon >= 0f ? "E" : "O");
             if (view.EclipseAmount > 0.05f) sub += "   <color=#ff6040>Éclipse lunaire</color>";
@@ -1166,17 +1257,17 @@ namespace LivingPlanet
             if (!showHud && !pauseMenu)
             {
                 // F10 : il ne reste que la mini-carte et ses boutons ; le reste n'est ni dessiné ni cliquable.
-                toolRect = toolbarRect = eventsRect = dialRect = infoRect = new Rect(0, 0, 0, 0);
+                toolRect = toolbarRect = eventsRect = dialRect = infoRect = debugSettingsRect = new Rect(0, 0, 0, 0);
                 DrawLayerButtons();
                 DrawMiniMap();
                 return;
             }
+            DrawDial();
             if (!pauseMenu) DrawTools();
             else toolRect = toolbarRect = new Rect(0, 0, 0, 0);
             DrawEvents();
             if (!string.IsNullOrEmpty(saveMessage))
                 GUI.Label(new Rect(15f, UiH - 185f, 500f, 45f), saveMessage, wrapStyle);
-            DrawDial();
             if (pauseMenu) DrawPauseMenu();
             if (!ready) return;
             bool guiEnabled = GUI.enabled;
@@ -1185,6 +1276,8 @@ namespace LivingPlanet
             DrawMiniMap();
             GUI.enabled = guiEnabled;
             if (showCellDebug && !pauseMenu) DrawCellDebug();
+            debugSettingsRect = new Rect(0, 0, 0, 0);
+            if (showDebugSettings && !pauseMenu) DrawDebugSettings();
             infoRect = new Rect(0, 0, 0, 0);
             if (!showHud) { layerRect = new Rect(0, 0, 0, 0); return; }
 
@@ -1194,7 +1287,7 @@ namespace LivingPlanet
             {
                 string h = "<b>Contrôles</b>\nClic gauche glisser : déplacer la caméra sur la planète   Clic droit glisser : regarder   Molette : zoom   ZQSD/WASD : voler   Espace/E : monter   Ctrl/Q : descendre   Shift : x4\n" +
                     "[ ] ou - + : vitesse du temps   P : pause   Échap : menu   R : nouvelle planète\n" +
-                    "F1-F9, F11 : vues (normal, température, humidité, altitude, plaques, magma, matériaux, gaz, nappes, pression)   C : mode humain (Alt = libérer la souris, Espace = saut)   X : voir à travers les nuages   V : plantes   B : volcan   F : incendie   M/N/J : astéroïde (impact / explosion / météore)   G : déluge   K : séisme   T : tsunami   L : éboulement   H : aide   I : infos   ù : diagnostic cellule   F10 : masquer l'interface";
+                    "F1-F9, F11 : vues (normal, température, humidité, altitude, plaques, magma, matériaux, gaz, nappes, pression)   C : mode humain (Alt = libérer la souris, Espace = saut)   X : voir à travers les nuages   V : plantes   B : volcan   F : incendie   M/N/J : astéroïde (impact / explosion / météore)   G : déluge   K : séisme   T : tsunami   L : éboulement   H : aide   I : infos   ù : diagnostic cellule   F12 : réglages debug   F10 : masquer l'interface";
                 GUI.Label(new Rect(15, UiH - 150, 1700, 90), h, style);
             }
             GUI.Label(new Rect(UiW / 2 - 6, UiH / 2 - 12, 20, 24), "+", style);

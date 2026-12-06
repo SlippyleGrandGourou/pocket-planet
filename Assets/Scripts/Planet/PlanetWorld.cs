@@ -273,6 +273,9 @@ namespace LivingPlanet
             if (!menuOpen && !showStats && !renamingPlanet && !poiTyping) { HandleTools(); UpdateCamera(); }
 
             float simDt = 0f;
+            // La très rapide (x1000) est réservée au débogage (F12) ; sans lui on retombe sur la rapide.
+            if (!showDebugSettings && timeScale > SpeedPresets[1]) timeScale = SpeedPresets[1];
+            Sim.fastForward = timeScale > 1f;
             if (!paused && !menuOpen)
             {
                 simDt = Time.deltaTime * timeScale / yearSeconds;
@@ -1100,19 +1103,22 @@ namespace LivingPlanet
         {
             int cur = 0;
             for (int i = 0; i < SpeedPresets.Length; i++) if (SpeedPresets[i] <= timeScale * 1.001f) cur = i;
-            timeScale = SpeedPresets[Mathf.Clamp(cur + dir, 0, SpeedPresets.Length - 1)];
+            timeScale = SpeedPresets[Mathf.Clamp(cur + dir, 0, MaxSpeedIndex)];
             paused = false;
         }
 
+        int MaxSpeedIndex { get { return showDebugSettings ? SpeedPresets.Length - 1 : 1; } }
+
         void DrawTimeControls(Rect r)
         {
-            float width = r.width / 4f;
+            int count = MaxSpeedIndex + 2;
+            float width = r.width / count;
             var prev = GUI.color;
             if (paused) GUI.color = new Color(0.45f, 1f, 0.5f);
             if (GUI.Button(new Rect(r.x, r.y, width - 4f, r.height), "❚❚ Pause", btn)) paused = true;
             GUI.color = prev;
-            string[] names = { "▶ Lecture", "▶▶ Rapide", "▶▶▶ Très rapide" };
-            for (int i = 0; i < SpeedPresets.Length; i++)
+            string[] names = { "▶ Lecture", "▶▶ Rapide", "▶▶▶ Très rapide (debug)" };
+            for (int i = 0; i <= MaxSpeedIndex; i++)
             {
                 bool sel = !paused && Mathf.Approximately(timeScale, SpeedPresets[i]);
                 if (sel) GUI.color = new Color(0.45f, 1f, 0.5f);
@@ -1171,7 +1177,8 @@ namespace LivingPlanet
             string head = "Année " + year + "  ·  Jour " + day + "/" + dpy + "  ·  <b>" + SeasonNames[season] + "</b>  ·  " + hh.ToString("00") + ":" + mm.ToString("00");
             GUI.Label(new Rect(x0, y0 + 2f, w, 26f), head, center);
             string sub = (fpMode ? "Position" : "Pointeur") + " : " + Mathf.Abs(lat).ToString("0") + "°" + hemi + "  " + Mathf.Abs(lon).ToString("0") + "°" + (lon >= 0f ? "E" : "O");
-            if (view.EclipseAmount > 0.05f) sub += "   <color=#ff6040>Éclipse lunaire</color>";
+            if (view.SolarEclipseAmount > 0.05f) sub += "   <color=#ff6040>Éclipse solaire</color>";
+            else if (view.EclipseAmount > 0.05f) sub += "   <color=#ff6040>Éclipse lunaire</color>";
             GUI.Label(new Rect(x0, y0 + 24f, w, 24f), sub, center);
 
             // boussole : cap de la caméra par rapport au nord local

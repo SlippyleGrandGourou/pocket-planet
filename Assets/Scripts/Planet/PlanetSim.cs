@@ -383,7 +383,7 @@ namespace LivingPlanet
             Array.Clear(outD, 0, outD.Length);
             InitializeWater();
             tick = 0;
-            volcanoes.Clear(); lavaFlows.Clear();
+            volcanoes.Clear(); lavaFlows.Clear(); domeLift = null;
             UpdateWind();
         }
 

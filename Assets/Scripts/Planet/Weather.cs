@@ -69,6 +69,7 @@ namespace LivingPlanet
         // appelé après chaque pas tectonique : la subduction, les rifts et les points chauds alimentent le magma
         void StepMagma(float stepScale)
         {
+            EnsureDome();
             stepScale *= DebugFactor(DebugControl.Magma);
             Par.For(M, (s, e) =>
             {
@@ -137,7 +138,7 @@ namespace LivingPlanet
                         int n = G.Nbr[c * 4 + k];
                         if (n >= 0) { pressure += magma[n]; weight += 1f; }
                     }
-                    float target = 2f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.35f, 1.5f, pressure / weight));
+                    float target = 2f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.35f, 1.5f, pressure / weight)) + domeLift[c];
                     rock[c] += target - magmaInflation[c];
                     magmaInflation[c] = target;
                 }

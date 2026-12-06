@@ -38,6 +38,10 @@ Tout le code de jeu est dans `Assets/Scripts/Planet/`, espace de noms `LivingPla
 | Voir à travers les nuages | X |
 | Afficher les plantes | V |
 | Volcan, incendie, déluge | B, F, G |
+
+Les volcans commencent par plusieurs poussées de magma (2 à 6) : chacune gonfle le sol en dôme puis retombe en laissant de la roche solidifiée (prélevée dans le manteau), ce qui construit montagnes ou îles ; la dernière poussée reste gonflée jusqu'à l'explosion, qui laisse un cratère, puis une caldeira s'effondre en fin d'éruption. La durée de montée (≈ 40 pas à 24 000 pas, soit de quelques semaines à ~160 ans) et celle de l'éruption (0,3× à 15×) varient d'un volcan à l'autre, sans changer la matière émise. Validation : `TectonicValidation.RunVolcanoRegressions`.
+
+Pendant la montée, le volcan fume en continu et lance des jets de gaz et de cendres de plus en plus fréquents. À l'explosion, un flanc entier peut s'effondrer avant le cratère (chance de 8 % à ~68 % selon la puissance et l'explosivité, comme le Mont Saint Helens) : avalanche de débris et coulées pyroclastiques vers ce côté. Les volcans explosifs envoient aussi une part de leurs retombées en coulées pyroclastiques (qui brûlent la vie et comblent les creux), et les volcans effusifs émettent surtout des coulées de lave, parfois depuis un évent de flanc. Toute la matière est conservée.
 | Séisme, tsunami, éboulement | K, T, L |
 | Astéroïde (impact, explosion, météore) | M, N, J |
 | Aide, infos, diagnostic de cellule | H, I, ù |

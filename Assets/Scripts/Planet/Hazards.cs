@@ -51,6 +51,9 @@ namespace LivingPlanet
         [NonSerialized] int tsunamiCellCount, tsunamiTouchedCount, tsunamiStampId;
         [NonSerialized] int[] tsunamiFaceCells = new int[6];
         [NonSerialized] float tsunamiFade, tsunamiSettleTimer;
+        // En accéléré, l'onde (simulée en temps réel) ne peut pas suivre le rythme des séismes : on ne la
+        // simule plus, l'évènement est seulement compté et annoncé.
+        [NonSerialized] public bool fastForward;
         public readonly List<QuakeEvent> newQuakes = new List<QuakeEvent>();
         public readonly List<EventMsg> events = new List<EventMsg>();
         [NonSerialized] public readonly List<EventMsg> alerts = new List<EventMsg>();
@@ -572,6 +575,12 @@ namespace LivingPlanet
         public bool SpawnTsunami(int c, float amp)
         {
             amp *= DebugFactor(DebugControl.TsunamiAmplitude);
+            if (fastForward)
+            {
+                if (amp <= 0f) return false;
+                tsunamiCount++;
+                return true;
+            }
             if (tsunamis.Count >= 3) { Log("Tsunami impossible : trois tsunamis sont déjà actifs.", c, true); return false; }
             if (amp <= 0f) { Log("Tsunami impossible : amplitude insuffisante.", c, true); return false; }
             int radius = Mathf.Max(3, Mathf.RoundToInt(G.N * 0.025f));
@@ -665,6 +674,12 @@ namespace LivingPlanet
 
         bool SpawnImpactTsunami(int c, float amp, List<int> cells, List<float> surfaces)
         {
+            if (fastForward)
+            {
+                if (cells.Count == 0) return false;
+                tsunamiCount++;
+                return true;
+            }
             if (tsunamis.Count >= 3)
             {
                 Log("Tsunami impossible : trois tsunamis sont déjà actifs.", c, true);
@@ -696,6 +711,18 @@ namespace LivingPlanet
         public bool StepTsunamis(float dt)
         {
             if (dt <= 0f) return false;
+            if (fastForward && tsunamis.Count > 0)
+            {
+                // Passage en accéléré : l'onde en cours est abandonnée, l'hydrologie résorbera ce qu'il reste.
+                TrackTsunamiCells();
+                for (int i = 0; i < tsunamiCellCount; i++) tsunamiActive[tsunamiCells[i]] = 0;
+                Array.Clear(tsunamiMomentum, 0, tsunamiMomentum.Length);
+                Array.Clear(tsunamiFaceCells, 0, 6);
+                tsunamiCellCount = 0;
+                tsunamis.Clear();
+                tsunamiFade = 0f;
+                return true;
+            }
             if (tsunamis.Count == 0)
             {
                 if (tsunamiFade <= 0f) return false;

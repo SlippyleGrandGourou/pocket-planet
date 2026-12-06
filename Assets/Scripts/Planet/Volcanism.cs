@@ -81,12 +81,142 @@ namespace LivingPlanet
                 Log("Éruption impossible : réservoir magmatique épuisé (" + Where(cell) + ")", cell, true);
                 return;
             }
-            int total = 70 + (int)(230f * power);
-            volcanoes.Add(new Volcano { cell = cell, left = total, total = total, age = 0, power = power, env = 0f });
-            newQuakes.Add(new QuakeEvent { dir = G.Dir[cell], mag = 4f + 2.5f * power });
-            float explosivity = VolcanoExplosivity(cell);
+            int total = Mathf.Max(20, (int)((70 + 230f * power) * EruptionScale(cell, power)));
+            volcanoes.Add(new Volcano { cell = cell, left = total, total = total, age = -SwellTicks(cell, power), power = power, env = 0f });
+            newQuakes.Add(new QuakeEvent { dir = G.Dir[cell], mag = 3f + 2f * power });
+            Log("Le magma monte sous " + Where(cell) + " : le sol gonfle", cell, power >= 0.7f);
+        }
+
+        // Montée du magma : plusieurs poussées successives. Chacune gonfle le sol en dôme (inflation de la chambre,
+        // sans matière ajoutée) puis retombe en laissant une part de roche solidifiée (soulevée depuis le manteau),
+        // ce qui construit montagnes ou îles. La dernière poussée reste gonflée jusqu'à l'explosion (voir StepVolcanoes).
+        // L'âge d'un volcan est négatif tant qu'il gonfle ; durée, nombre de poussées et état se déduisent de
+        // (cellule, puissance, âge) seuls : aucun champ sauvegardé en plus.
+        [System.NonSerialized] float[] domeLift;
+
+        static float Hash01(int a, int b, int salt)
+        {
+            unchecked
+            {
+                uint x = (uint)(a * 73856093) ^ (uint)(b * 19349663) ^ (uint)(salt * 83492791);
+                x ^= x >> 13; x *= 1274126177u; x ^= x >> 16; x *= 2246822519u; x ^= x >> 13;
+                return (x & 0xFFFFFF) / 16777216f;
+            }
+        }
+
+        static int PowerKey(float power) { return (int)(power * 10000f); }
+
+        // De ~40 ticks (quelques semaines) à ~24000 ticks (160 ans), répartis en échelle logarithmique.
+        static int SwellTicks(int cell, float power)
+        {
+            return (int)(40f * Mathf.Exp(Hash01(cell, PowerKey(power), 1) * Mathf.Log(600f)));
+        }
+
+        // Durée de l'éruption : de 0,3× à 15× la durée de base (la matière émise reste la même).
+        static float EruptionScale(int cell, float power)
+        {
+            return Mathf.Exp(Mathf.Lerp(Mathf.Log(0.3f), Mathf.Log(15f), Hash01(cell, PowerKey(power), 2)));
+        }
+
+        static int SwellPulses(int cell, float power)
+        {
+            int swell = SwellTicks(cell, power);
+            return 2 + (int)(Hash01(cell, PowerKey(power), 3) * 3f) + (swell > 1500 ? 1 : 0);
+        }
+
+        float DomePeak(float power) { return G.CellSize * (0.8f + 1.6f * power); }
+        static float DomeRadius(float power) { return 4f + 4f * power; }
+        static float BuildRadius(float power) { return 6f + 6f * power; }
+        float BuildPeak(float power, int pulses) { return G.CellSize * (1.5f + 2.5f * power) * Mathf.Sqrt(pulses - 1); }
+
+        // Hauteur du dôme transitoire (au centre) et fraction de roche déjà construite à un âge donné.
+        void SwellState(Volcano v, int age, out float dome, out float build)
+        {
+            if (age >= 0) { dome = 0f; build = 1f; return; }
+            int swell = SwellTicks(v.cell, v.power);
+            int n = SwellPulses(v.cell, v.power);
+            float u = Mathf.Clamp01((age + swell) / (float)swell);
+            float x = u * n;
+            int k = Mathf.Min((int)x, n - 1);
+            float w = x - k;
+            bool last = k == n - 1;
+            float rise = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(w / 0.55f));
+            float fall = last ? 0f : Mathf.SmoothStep(0f, 1f, Mathf.Clamp01((w - 0.7f) / 0.3f));
+            float amp = last ? 1f : 0.6f + 0.3f * Hash01(v.cell, PowerKey(v.power), 10 + k);
+            dome = DomePeak(v.power) * amp * rise * (1f - fall);
+            build = last ? 1f : (k + fall) / (n - 1);
+        }
+
+        static int SwellSlot(Volcano v, int age)
+        {
+            int swell = SwellTicks(v.cell, v.power);
+            float u = Mathf.Clamp01((age + swell) / (float)swell);
+            return Mathf.Min((int)(u * SwellPulses(v.cell, v.power)), SwellPulses(v.cell, v.power) - 1);
+        }
+
+        static float DomeShape(float distance, float radius)
+        {
+            float s = Mathf.Clamp01(distance / radius);
+            float k = 1f - s * s;
+            return k * k;
+        }
+
+        // Après un chargement, domeLift est reconstruit depuis les volcans (l'inflation sauvegardée contient déjà le dôme).
+        void EnsureDome()
+        {
+            if (domeLift != null) return;
+            domeLift = new float[M];
+            for (int i = 0; i < volcanoes.Count; i++)
+            {
+                var v = volcanoes[i];
+                if (v.age >= 0) continue;
+                float dome, build;
+                SwellState(v, v.age, out dome, out build);
+                float radius = DomeRadius(v.power);
+                RegionRound(v.cell, radius);
+                for (int j = 0; j < regionA.Count; j++)
+                    if (regionG[j] < radius) domeLift[regionA[j]] += dome * DomeShape(regionG[j], radius);
+            }
+        }
+
+        // Fait avancer le gonflement de fromAge à toAge : dôme transitoire (inflation) + roche solidifiée prélevée dans le manteau.
+        void MoveDome(Volcano v, int fromAge, int toAge, bool solidify = true)
+        {
+            EnsureDome();
+            float domeA, buildA, domeB, buildB;
+            SwellState(v, fromAge, out domeA, out buildA);
+            SwellState(v, toAge, out domeB, out buildB);
+            float change = domeB - domeA;
+            float buildChange = solidify ? (buildB - buildA) * BuildPeak(v.power, SwellPulses(v.cell, v.power)) : 0f;
+            if (change == 0f && buildChange <= 0f) return;
+            float radius = DomeRadius(v.power), buildRadius = BuildRadius(v.power);
+            RegionRound(v.cell, Mathf.Max(radius, buildRadius));
+            float cap = SeaLevel + 0.5f * MaxHeight;
+            for (int j = 0; j < regionA.Count; j++)
+            {
+                int c = regionA[j];
+                if (change != 0f && regionG[j] < radius)
+                {
+                    float delta = change * DomeShape(regionG[j], radius);
+                    rock[c] += delta; magmaInflation[c] += delta; domeLift[c] += delta;
+                }
+                if (buildChange > 0f && regionG[j] < buildRadius)
+                {
+                    float lift = Mathf.Min(buildChange * DomeShape(regionG[j], buildRadius), mantleSolid[c]);
+                    lift = Mathf.Min(lift, Mathf.Max(0f, cap - Ground(c)));
+                    if (lift <= 0f) continue;
+                    rock[c] += lift; mantleSolid[c] -= lift;
+                    if (lift >= 0.03f) { rockT[c] = Basalt; ore[c] = 0; }
+                }
+            }
+            terrainDirty = true;
+        }
+
+        void ExplodeMessage(Volcano v)
+        {
+            float explosivity = VolcanoExplosivity(v.cell);
             string kind = explosivity > 0.65f ? "stratovolcan" : (explosivity < 0.35f ? "volcan-bouclier" : "cône de scories");
-            Log("Éruption de " + kind + " (" + Where(cell) + ")", cell, power >= 0.7f);
+            Log("Le dôme explose : éruption de " + kind + " (" + Where(v.cell) + ")", v.cell, v.power >= 0.7f);
         }
 
         float VolcanoExplosivity(int c)
@@ -108,6 +238,39 @@ namespace LivingPlanet
             {
                 var v = volcanoes[i];
                 int vc = v.cell;
+                float domePeak = 0f;
+                if (v.age < 0)
+                {
+                    if (magma[vc] < 0.04f)
+                    {
+                        MoveDome(v, v.age, 0, false);
+                        volcanoes.RemoveAt(i);
+                        continue;
+                    }
+                    float domeNow, buildNow;
+                    SwellState(v, v.age, out domeNow, out buildNow);
+                    domePeak = domeNow;
+                    int slotBefore = SwellSlot(v, v.age);
+                    MoveDome(v, v.age, v.age + 1);
+                    v.age++;
+                    if (v.age < 0)
+                    {
+                        if (SwellSlot(v, v.age) != slotBefore)
+                        {
+                            newQuakes.Add(new QuakeEvent { dir = G.Dir[vc], mag = 2.5f + 1.5f * v.power });
+                            Log("Nouvelle poussée de magma sous " + Where(vc), vc, false);
+                        }
+                        // Le volcan fume en continu et lance des jets de gaz et de cendres de temps à autre,
+                        // de plus en plus souvent à mesure que la pression monte.
+                        float pressure = 1f + v.age / (float)SwellTicks(vc, v.power);
+                        bool jet = Hash01(vc, (v.age + 1000000) / 8, 20) < 0.03f + 0.12f * pressure * pressure;
+                        v.env = 0.04f + 0.04f * pressure + (jet ? 0.12f + 0.2f * v.power : 0f);
+                        if (jet) ash[vc] = Mathf.Min(2f, ash[vc] + 0.05f);
+                        volcanoes[i] = v; terrainDirty = true; continue;
+                    }
+                    newQuakes.Add(new QuakeEvent { dir = G.Dir[vc], mag = 4f + 2.5f * v.power });
+                    ExplodeMessage(v);
+                }
                 float prog = v.age / (float)v.total;
                 float env = VolcanoEnvelope(prog);
                 float pw = v.power;
@@ -115,12 +278,25 @@ namespace LivingPlanet
                 v.env = env;
                 terrainDirty = true;
 
-                if (v.age == 0 && pw * explosive > 0.15f) Blast(vc, pw * explosive);
+                // Le dôme éclate toujours : même un volcan effusif ouvre un cratère sommital.
+                if (v.age == 0)
+                {
+                    // Plus l'explosion est forte, plus un flanc entier peut s'effondrer avant l'explosion (Mont Saint Helens).
+                    if (volRnd.NextDouble() < 0.08f + 0.6f * pw * explosive) FlankCollapse(vc, pw);
+                    Blast(vc, Mathf.Max(pw * explosive, 0.25f * pw), domePeak, explosive);
+                }
 
-                float draw = Mathf.Min(magma[vc], 0.012f * (0.4f + pw) * env);
+                float draw = Mathf.Min(magma[vc], 0.012f * (0.4f + pw) * env / EruptionScale(vc, pw));
                 magma[vc] -= draw;
                 float erupted = draw * MagmaSolidScale;
                 float tephra = erupted * explosive * 0.55f;
+                // Effondrement de la colonne éruptive : une part des retombées dévale les pentes en coulée pyroclastique.
+                if (tephra > 0f && explosive > 0.5f && env > 0.4f && volRnd.NextDouble() < 0.04)
+                {
+                    float column = tephra * 0.5f;
+                    tephra -= column;
+                    PyroclasticFlows(vc, column * G.Area[vc], Vector3.zero);
+                }
                 if (tephra > 0f)
                 {
                     int rad = 1 + (int)(3f * pw * explosive);
@@ -140,14 +316,22 @@ namespace LivingPlanet
                 }
 
                 float lavaVolume = erupted - tephra;
-                float edifice = lavaVolume * Mathf.Lerp(0.6f, 0.85f, explosive);
+                float edifice = lavaVolume * Mathf.Lerp(0.3f, 0.75f, explosive);
                 DepositVolcanicEdifice(vc, edifice, explosive, pw);
                 rockT[vc] = Basalt; ore[vc] = 0;
                 lava[vc] = 1f;
 
+                // Les coulées partent du sommet ou d'un évent de flanc, et déforment le terrain en s'écoulant.
                 float flow = lavaVolume - edifice;
-                if (flow > 0f && lavaFlows.Count < 48)
-                    lavaFlows.Add(new LavaFlow { cell = vc, steps = 0, vol = flow });
+                int vent = vc;
+                if (volRnd.NextDouble() < 0.35)
+                    for (int s = 0, hops = 1 + volRnd.Next(3); s < hops; s++)
+                    {
+                        int n = G.Nbr[vent * 4 + volRnd.Next(4)];
+                        if (n >= 0) vent = n;
+                    }
+                if (flow > 0f && lavaFlows.Count < 96)
+                    lavaFlows.Add(new LavaFlow { cell = vent, steps = 0, vol = flow * G.Area[vc] / G.Area[vent] });
                 else DepositVolcanicEdifice(vc, flow, explosive, pw);
 
                 v.age++;
@@ -155,7 +339,8 @@ namespace LivingPlanet
 
                 if (v.left <= 0 || magma[vc] < 0.04f)
                 {
-                    if (pw * explosive > 0.35f) Collapse(vc, pw * explosive);
+                    float caldera = pw * Mathf.Lerp(0.5f, 1f, explosive);
+                    if (caldera > 0.2f) Collapse(vc, caldera);
                     volcanoes.RemoveAt(i);
                 }
                 else volcanoes[i] = v;
@@ -220,11 +405,12 @@ namespace LivingPlanet
         }
 
         // Le matériau excavé est redistribué entre le rebord et la couverture d'éjectas.
-        void Blast(int vc, float pw)
+        void Blast(int vc, float pw, float domePeak = 0f, float explosive = 0f)
         {
             int cr = 1 + (int)(2f * pw);
             int rad = cr + 2 + (int)(3f * pw);
-            float depth = 1f + 5f * pw * pw;
+            // Le cratère s'enfonce d'autant plus que le dôme qui vient d'éclater était haut.
+            float depth = Mathf.Max(1f + 5f * pw * pw, 0.5f * domePeak);
             // Onde de choc visible (anneau qui s'étend puis s'efface, voir DrawAsteroids/PlanetViewFx), réutilisant
             // le même système d'effet que les explosions d'astéroïdes pour une explosion volcanique cohérente.
             Vector3 bn = G.Dir[vc];
@@ -257,6 +443,9 @@ namespace LivingPlanet
             if (wsum <= 0f) { rock[vc] += excavated / G.Area[vc]; return; }
             float rim = rimSum > 0f ? excavated * 0.25f : 0f;
             float blanket = excavated - rim;
+            // Les explosifs envoient une part des retombées en coulées pyroclastiques qui dévalent les pentes.
+            float pyro = blanket * Mathf.Clamp01((explosive - 0.3f) * 1.1f) * 0.5f;
+            blanket -= pyro;
             for (int j = 0; j < regionA.Count; j++)
             {
                 int c = regionA[j]; float d = regionG[j];
@@ -272,7 +461,128 @@ namespace LivingPlanet
             }
             rockT[vc] = Basalt; ore[vc] = 0;
             terrainDirty = true;
+            if (pyro > 0f) PyroclasticFlows(vc, pyro, Vector3.zero);
             if (pw > 0.5f) Log("Cratère d'explosion de " + (cr * 2 + 1) + " cellules (" + Where(vc) + ")", vc);
+        }
+
+        // Coulées pyroclastiques : langues de cendres et de blocs qui dévalent les pentes (avec de l'inertie : elles
+        // franchissent de petites bosses), brûlent la vie sur leur passage, comblent les creux et s'arrêtent à la mer.
+        // La matière vient des retombées de l'explosion et est intégralement redéposée.
+        void PyroclasticFlows(int vc, float volume, Vector3 bias)
+        {
+            if (volume <= 0f) return;
+            int tongues = 3 + volRnd.Next(4);
+            for (int t = 0; t < tongues; t++)
+            {
+                float vol = volume / tongues;
+                int cur = vc, prev = -1;
+                int maxSteps = 10 + volRnd.Next(14);
+                for (int step = 0; step < maxSteps && vol > 1e-5f; step++)
+                {
+                    float gc = Ground(cur);
+                    int next = -1; float bestScore = float.MaxValue;
+                    for (int k = 0; k < 4; k++)
+                    {
+                        int n = G.Nbr[cur * 4 + k];
+                        if (n < 0 || n == prev) continue;
+                        float score = Ground(n) - gc + (float)volRnd.NextDouble() * 2.5f;
+                        if (step < 2 && bias.sqrMagnitude > 0f)
+                            score -= 6f * Vector3.Dot(bias.normalized, (G.Dir[n] - G.Dir[cur]).normalized);
+                        if (score < bestScore) { bestScore = score; next = n; }
+                    }
+                    if (next < 0) break;
+                    bool sea = Ground(next) < SeaLevel;
+                    bool flat = Ground(next) >= gc - 0.3f;
+                    float dep = sea ? vol : vol * (flat ? 0.35f : 0.12f);
+                    if (step == maxSteps - 1) dep = vol;
+                    DepositTephra(next, dep / G.Area[next], 0.3f);
+                    vol -= dep;
+                    ash[next] = Mathf.Min(2f, ash[next] + 0.6f);
+                    scar[next] = Mathf.Max(scar[next], 0.9f);
+                    if (onDisturb != null) onDisturb(next);
+                    if (onBlastPlant != null) onBlastPlant(next);
+                    if (onBlastFauna != null && (step & 1) == 0) onBlastFauna(G.Dir[next], 0.05f);
+                    prev = cur; cur = next;
+                    if (sea) break;
+                }
+                if (vol > 0f) DepositTephra(cur, vol / G.Area[cur], 0.3f);
+            }
+            terrainDirty = true;
+        }
+
+        // Effondrement de flanc (comme le Mont Saint Helens) : un secteur de l'édifice se détache, laisse un cratère
+        // ouvert en fer à cheval, et s'écoule en avalanche de débris bosselée dans la même direction, accompagnée d'une
+        // part de coulées pyroclastiques. La matière retirée est intégralement redéposée.
+        bool FlankCollapse(int vc, float pw)
+        {
+            float radius = 3.5f + 4f * pw, reach = radius + 3f + 7f * pw;
+            RegionRound(vc, reach);
+            Vector3 pos = G.Dir[vc];
+            Vector3 east = Vector3.Cross(Vector3.up, pos);
+            if (east.sqrMagnitude < 1e-6f) east = Vector3.Cross(Vector3.right, pos);
+            east.Normalize();
+            Vector3 north = Vector3.Cross(pos, east);
+            float a0 = (float)volRnd.NextDouble() * 2f * Mathf.PI;
+            float half = 0.7f + 0.35f * (float)volRnd.NextDouble();
+            float edge = 0f; int edgeCount = 0;
+            for (int j = 0; j < regionA.Count; j++)
+                if (regionG[j] >= radius - 1f && regionG[j] <= radius + 1f) { edge += Ground(regionA[j]); edgeCount++; }
+            if (edgeCount == 0) return false;
+            edge /= edgeCount;
+
+            var src = new List<int>(); var take = new List<float>();
+            var dst = new List<int>(); var weight = new List<float>();
+            float volume = 0f, weightSum = 0f;
+            for (int j = 0; j < regionA.Count; j++)
+            {
+                int c = regionA[j]; float d = regionG[j];
+                if (d > reach) continue;
+                float diff = 0f;
+                if (d > 0.01f)
+                {
+                    Vector3 v = G.Dir[c] - pos;
+                    float angle = Mathf.Atan2(Vector3.Dot(v, north), Vector3.Dot(v, east));
+                    diff = Mathf.Abs(Mathf.DeltaAngle(angle * Mathf.Rad2Deg, a0 * Mathf.Rad2Deg)) * Mathf.Deg2Rad;
+                }
+                if (d <= radius)
+                {
+                    if (diff > half) continue;
+                    float taper = Mathf.Cos(diff / half * Mathf.PI * 0.5f);
+                    float t = Mathf.Min(0.85f * Mathf.Max(0f, Ground(c) - edge) * taper, Mathf.Max(0f, Ground(c) - (SeaLevel - MaxHeight)));
+                    if (t <= 0.05f) continue;
+                    src.Add(c); take.Add(t); volume += t * G.Area[c];
+                }
+                else if (diff <= half * 1.15f)
+                {
+                    float w = (1f - (d - radius) / (reach - radius + 1f)) * (0.3f + 1.4f * (float)volRnd.NextDouble());
+                    dst.Add(c); weight.Add(w); weightSum += w * G.Area[c];
+                }
+            }
+            if (src.Count < 3 || dst.Count == 0 || volume < 3f * G.Area[vc]) return false;
+            for (int i = 0; i < src.Count; i++)
+            {
+                int c = src[i];
+                float fromSed = Mathf.Min(sed[c], take[i]);
+                sed[c] -= fromSed; rock[c] -= take[i] - fromSed;
+                scar[c] = 1f; ash[c] = Mathf.Min(2f, ash[c] + 0.4f);
+                if (onDisturb != null) onDisturb(c);
+                if (onBlastPlant != null) onBlastPlant(c);
+            }
+            float debris = volume * 0.75f;
+            for (int i = 0; i < dst.Count; i++)
+            {
+                int c = dst[i];
+                sed[c] += debris * weight[i] / weightSum;
+                scar[c] = Mathf.Max(scar[c], 0.8f);
+                if (onDisturb != null) onDisturb(c);
+                if (onBlastPlant != null) onBlastPlant(c);
+            }
+            slideCount++;
+            terrainDirty = true;
+            newQuakes.Add(new QuakeEvent { dir = pos, mag = 5f + 1.5f * pw });
+            Log("Le flanc du volcan s'effondre en avalanche de débris (" + Where(vc) + ")", vc, true);
+            PyroclasticFlows(vc, volume * 0.25f, north * Mathf.Sin(a0) + east * Mathf.Cos(a0));
+            return true;
         }
 
         void DepositTephra(int c, float amt, float dn)
@@ -291,13 +601,13 @@ namespace LivingPlanet
         {
             int r = 1 + (int)(3f * pw);
             RegionRound(vc, r);
-            float depth = 1.5f * pw;
+            float depth = Mathf.Max(1.5f * pw, 0.6f * G.CellSize * pw);
             for (int j = 0; j < regionA.Count; j++)
             {
                 if (regionG[j] > r) continue;
                 float f = 1f - regionG[j] / (r + 1f);
                 int c = regionA[j];
-                float collapsed = depth * f * f;
+                float collapsed = Mathf.Min(depth * f * f, Mathf.Max(0f, Ground(c) - (SeaLevel - MaxHeight)));
                 rock[c] -= collapsed;
                 mantleSolid[c] += collapsed;
                 scar[c] = 1f;

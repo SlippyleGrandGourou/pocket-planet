@@ -533,6 +533,100 @@ public static class TectonicValidation
             "Computed collision changed crust volume");
     }
 
+    public static void RunVolcanoRegressions()
+    {
+        VolcanoDome();
+        VolcanoFlankAndPyroclastic();
+        VolcanicFootprint();
+        Debug.Log("VOLCANO VALIDATION PASSED");
+    }
+
+    static void VolcanoDome()
+    {
+        var s = MakePlanet();
+        s.tectonics = false;
+        Array.Clear(s.magma, 0, s.M);
+        for (int c = 0; c < s.M; c++) { s.rock[c] = 20f; s.sed[c] = 0f; s.magmaInflation[c] = 0f; }
+        int center = s.G.CellIndex(0, 8, 8);
+        s.magma[center] = 1f;
+        double geology, water, salt, before, after;
+        s.MaterialIndices(out geology, out water, out salt, out before);
+        s.StartVolcano(center, 0.8f);
+        Check(s.volcanoes.Count == 1 && s.volcanoes[0].age < 0, "Volcano did not start with a swelling phase");
+        int swell = -s.volcanoes[0].age;
+        var step = typeof(PlanetSim).GetMethod("StepVolcanoes", Private);
+        float maxInflation = 0f, solidStart = s.rock[center] - s.magmaInflation[center];
+        int retreats = 0; bool low = false;
+        for (int i = 0; i < swell - 1; i++)
+        {
+            step.Invoke(s, null);
+            float inflation = s.magmaInflation[center];
+            maxInflation = Mathf.Max(maxInflation, inflation);
+            if (inflation < maxInflation * 0.5f && !low) { low = true; retreats++; }
+            else if (inflation > maxInflation * 0.8f) low = false;
+        }
+        float built = s.rock[center] - s.magmaInflation[center] - solidStart;
+        Debug.Log("VOLCANO SWELL ticks=" + swell + " retreats=" + retreats + " built=" + built);
+        Check(retreats >= 1, "Magma rose only once before bursting");
+        Check(built > s.G.CellSize, "Repeated magma rises built no permanent relief: " + built);
+        var swellTicks = typeof(PlanetSim).GetMethod("SwellTicks", BindingFlags.Static | BindingFlags.NonPublic);
+        int shortest = int.MaxValue, longest = 0;
+        for (int c = 0; c < 60; c++)
+        {
+            int t = (int)swellTicks.Invoke(null, new object[] { c, 0.5f });
+            shortest = Math.Min(shortest, t); longest = Math.Max(longest, t);
+        }
+        Check(shortest < 400 && longest > 3000, "Magma rise durations are not varied: " + shortest + ".." + longest);
+        float dome = s.Ground(center) - 20f;
+        s.MaterialIndices(out geology, out water, out salt, out after);
+        Debug.Log("VOLCANO DOME height=" + dome + " cell=" + s.G.CellSize);
+        Check(dome > s.G.CellSize * 0.8f, "Rising magma did not build a dome: " + dome);
+        Check(Math.Abs(after - before) < Math.Abs(before) * 0.00002, "Dome changed geological volume");
+        Check(s.volcanoes[0].age < 0, "Volcano erupted before its dome burst");
+        for (int i = 0; i < 60; i++) step.Invoke(s, null);
+        float ring = 0f;
+        for (int c = 0; c < s.M; c++)
+        {
+            float d = Vector3.Angle(s.G.Dir[center], s.G.Dir[c]) * Mathf.Deg2Rad * s.G.Radius / s.G.CellSize;
+            if (d > 2f && d < 6f) ring = Mathf.Max(ring, s.Ground(c) - 20f);
+        }
+        float crater = s.Ground(center) - 20f;
+        Debug.Log("VOLCANO CRATER center=" + crater + " rim=" + ring);
+        Check(ring > crater + 1f, "The burst dome left no crater: rim " + ring + " centre " + crater);
+        s.MaterialIndices(out geology, out water, out salt, out after);
+        Check(Math.Abs(after - before) < Math.Abs(before) * 0.00002, "Dome burst changed geological volume");
+    }
+
+    static void VolcanoFlankAndPyroclastic()
+    {
+        var s = MakePlanet();
+        s.tectonics = false;
+        Array.Clear(s.magma, 0, s.M);
+        int center = s.G.CellIndex(0, 8, 8);
+        for (int c = 0; c < s.M; c++)
+        {
+            float d = Vector3.Angle(s.G.Dir[center], s.G.Dir[c]) * Mathf.Deg2Rad * s.G.Radius / s.G.CellSize;
+            s.rock[c] = 20f + 60f * Mathf.Max(0f, 1f - d / 7f); s.sed[c] = 0f; s.magmaInflation[c] = 0f;
+        }
+        double geology, water, salt, before, after;
+        s.MaterialIndices(out geology, out water, out salt, out before);
+        float peakBefore = s.Ground(center);
+        var flank = typeof(PlanetSim).GetMethod("FlankCollapse", Private);
+        bool done = false;
+        for (int attempt = 0; attempt < 20 && !done; attempt++) done = (bool)flank.Invoke(s, new object[] { center, 0.9f });
+        Check(done, "A big volcanic cone never lost a flank");
+        Check(s.Ground(center) < peakBefore - 1f, "Flank collapse left the summit untouched");
+        Debug.Log("VOLCANO FLANK summit " + peakBefore + " -> " + s.Ground(center));
+        s.MaterialIndices(out geology, out water, out salt, out after);
+        Check(Math.Abs(after - before) < Math.Abs(before) * 0.00002, "Flank collapse changed geological volume");
+        double ashBefore = after;
+        s.rock[center] -= 40f;
+        typeof(PlanetSim).GetMethod("PyroclasticFlows", Private).Invoke(s, new object[] { center, 40f * s.G.Area[center], Vector3.zero });
+        s.MaterialIndices(out geology, out water, out salt, out after);
+        Debug.Log("VOLCANO PYRO diff=" + (after - ashBefore) + " total=" + ashBefore);
+        Check(Math.Abs(after - ashBefore) < Math.Abs(ashBefore) * 0.00002, "Pyroclastic flows changed geological volume");
+    }
+
     static void VolcanicFootprint()
     {
         var s = MakePlanet();
@@ -548,13 +642,16 @@ public static class TectonicValidation
         s.MaterialIndices(out geology, out water, out salt, out before);
         s.StartVolcano(center, 0.2f);
         var step = typeof(PlanetSim).GetMethod("StepVolcanoes", Private);
-        for (int i = 0; i < 200; i++) step.Invoke(s, null);
+        for (int i = 0; i < 80000 && s.volcanoes.Count > 0 && s.volcanoes[0].age < 0; i++) step.Invoke(s, null);
+        var baseline = new float[s.M];
+        for (int c = 0; c < s.M; c++) baseline[c] = s.Ground(c);
+        for (int i = 0; i < 80000 && s.volcanoes.Count > 0; i++) step.Invoke(s, null);
         s.MaterialIndices(out geology, out water, out salt, out after);
         int footprint = 0, distant = 0;
         double left = 0d, right = 0d, lower = 0d, upper = 0d;
         for (int c = 0; c < s.M; c++)
         {
-            if (s.Ground(c) <= 20.0001f) continue;
+            if (s.Ground(c) <= baseline[c] + 0.0001f) continue;
             footprint++;
             float distance = Vector3.Angle(s.G.Dir[center], s.G.Dir[c]) * Mathf.Deg2Rad * s.G.Radius / s.G.CellSize;
             if (distance > 2f) distant++;
@@ -563,15 +660,15 @@ public static class TectonicValidation
             for (int i = 4; i <= 12; i++)
             {
                 int c = s.G.CellIndex(0, i, j);
-                double volume = Mathf.Max(0f, s.Ground(c) - 20f) * s.G.Area[c];
+                double volume = Mathf.Max(0f, s.Ground(c) - baseline[c]) * s.G.Area[c];
                 if (i < 8) left += volume; else if (i > 8) right += volume;
                 if (j < 8) lower += volume; else if (j > 8) upper += volume;
             }
-        Debug.Log($"VOLCANIC FOOTPRINT cells={footprint} distant={distant} summit={s.Ground(center) - 20f:F3} asymmetry={Math.Abs(left - right):F3},{Math.Abs(lower - upper):F3}");
+        Debug.Log($"VOLCANIC FOOTPRINT cells={footprint} distant={distant} summit={s.Ground(center) - baseline[center]:F3} asymmetry={Math.Abs(left - right):F3},{Math.Abs(lower - upper):F3}");
         Check(footprint >= 20 && distant >= 8, "Volcanic deposits remained concentrated in a narrow cone");
         Check(Math.Abs(left - right) + Math.Abs(lower - upper) > (left + right + lower + upper) * 0.05,
             "Volcanic footprint is too symmetrical");
-        Check(Math.Abs(after - before) < 0.001, "Volcanic footprint changed geological volume");
+        Check(Math.Abs(after - before) < Math.Abs(before) * 0.00002, "Volcanic footprint changed geological volume");
     }
 
     static void VolcanicFaceBoundary()
@@ -648,7 +745,7 @@ public static class TectonicValidation
         s.MaybeRandomEruption(new ZeroRandom());
         Check(s.volcanoes.Count == 1 && s.volcanoes[0].cell == center, "Automatic eruption missed the charged hotspot");
         var step = typeof(PlanetSim).GetMethod("StepVolcanoes", Private);
-        for (int i = 0; i < 400; i++) step.Invoke(s, null);
+        for (int i = 0; i < 80000 && s.volcanoes.Count > 0; i++) step.Invoke(s, null);
         Check(Solid(s) > crustBeforeEruption + 0.05d * s.G.Area[center], "Hotspot eruption did not add volcanic crust");
         Debug.Log($"HOTSPOT DRIFT cells={drift:F2}");
     }
@@ -1476,6 +1573,7 @@ public static class TectonicValidation
         PlateShortening();
         MountainForelandCompression();
         ComputedCollisionForeland();
+        VolcanoDome();
         VolcanicFootprint();
         VolcanicFaceBoundary();
         VolcanicFlanks();

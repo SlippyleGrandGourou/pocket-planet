@@ -228,6 +228,50 @@ namespace LivingPlanet
             });
         }
 
+        // Normale locale de la frontière entre la plaque de c et la plaque q, orientée vers q. Estimée sur un voisinage
+        // de 3 cellules (centre des cellules de q moins centre de celles de la plaque de c) : la direction vers un voisin
+        // de grille isolé change en escalier le long d'une frontière oblique, ce qui faisait alterner coulissage et
+        // divergence sur de très courtes distances.
+        bool BoundaryNormal(int c, int q, out Vector3 dir)
+        {
+            dir = Vector3.zero;
+            int pc = plate[c];
+            Vector3 x = G.Dir[c];
+            System.Span<int> seen = stackalloc int[32];
+            seen[0] = c;
+            int count = 1, head = 0, levelEnd = 1;
+            for (int level = 0; level < 3; level++)
+            {
+                for (; head < levelEnd; head++)
+                {
+                    int a = seen[head];
+                    for (int k = 0; k < 4; k++)
+                    {
+                        int n = G.Nbr[a * 4 + k];
+                        if (n < 0) continue;
+                        bool known = false;
+                        for (int i = 0; i < count; i++) if (seen[i] == n) { known = true; break; }
+                        if (!known && count < 32) seen[count++] = n;
+                    }
+                }
+                levelEnd = count;
+            }
+            Vector3 other = Vector3.zero, same = Vector3.zero;
+            int no = 0, ns = 0;
+            for (int i = 1; i < count; i++)
+            {
+                int m = seen[i];
+                if (plate[m] == pc) { same += G.Dir[m] - x; ns++; }
+                else if (plate[m] == q) { other += G.Dir[m] - x; no++; }
+            }
+            if (no == 0) return false;
+            Vector3 v = other / no - (ns > 0 ? same / ns : Vector3.zero);
+            v -= x * Vector3.Dot(v, x);
+            if (v.sqrMagnitude < 1e-14f) return false;
+            dir = v.normalized;
+            return true;
+        }
+
         public BoundaryKind PlateBoundary(int c, int n, out float strength)
         {
             strength = 0f;
@@ -236,9 +280,11 @@ namespace LivingPlanet
             Vector3 position = G.Dir[c];
             Vector3 between = G.Dir[n] - position;
             if (between.sqrMagnitude < 1e-12f) return BoundaryKind.None;
+            Vector3 normal;
+            if (!BoundaryNormal(c, plate[n], out normal)) normal = between.normalized;
             Vector3 relative = Vector3.Cross(axis[plate[c]] * rate[plate[c]] - axis[plate[n]] * rate[plate[n]], position);
-            float closing = Vector3.Dot(relative, between.normalized) * speedNorm;
-            Vector3 along = Vector3.Cross(position, between).normalized;
+            float closing = Vector3.Dot(relative, normal) * speedNorm;
+            Vector3 along = Vector3.Cross(position, normal).normalized;
             float shear = Vector3.Dot(relative, along) * speedNorm;
             strength = Mathf.Sqrt(closing * closing + shear * shear);
             if (strength < 1e-6f) return BoundaryKind.None;
@@ -260,7 +306,8 @@ namespace LivingPlanet
                 if (q == pc) continue;
                 Vector3 vp = Vector3.Cross(axis[pc] * rate[pc], x);
                 Vector3 vq = Vector3.Cross(axis[q] * rate[q], x);
-                Vector3 dir = (G.Dir[n] - x).normalized;
+                Vector3 dir;
+                if (!BoundaryNormal(c, q, out dir)) dir = (G.Dir[n] - x).normalized;
                 Vector3 relative = vp - vq;
                 float cl = Vector3.Dot(relative, dir) * speedNorm;
                 float shear = Vector3.Dot(relative, Vector3.Cross(x, dir).normalized) * speedNorm;

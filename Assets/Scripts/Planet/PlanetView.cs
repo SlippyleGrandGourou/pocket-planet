@@ -84,8 +84,14 @@ namespace LivingPlanet
         Transform starsT, sunDiscT, moonT;
         float moonAngle = 2.4f;
         public const float MoonPeriodDays = 3f;
-        public float vDays, EclipseAmount;
+        public float vDays, EclipseAmount, SolarEclipseAmount;
         MeshRenderer moonR;
+        MeshRenderer solarShadowR;
+        Transform solarShadowT;
+        Mesh solarShadowMesh;
+        Vector3[] solarShadowDirs, solarShadowVertices;
+        Material solarShadowMaterial;
+        Texture2D solarShadowTexture;
         public Vector3 MoonDir = Vector3.left;
         MeshRenderer starsR, sunDiscR;
         Material waterMaterial;
@@ -549,6 +555,94 @@ namespace LivingPlanet
             mr.receiveShadows = false;
             moonGo.transform.localScale = Vector3.one * (60f * (SkyDist - 700f) / 4300f);
             moonT = moonGo.transform;
+
+            var shadowGo = new GameObject("SolarEclipseShadow");
+            shadowGo.transform.SetParent(root.transform, false);
+            solarShadowT = shadowGo.transform;
+            solarShadowMesh = BuildSolarShadowMesh(out solarShadowDirs);
+            shadowGo.AddComponent<MeshFilter>().sharedMesh = solarShadowMesh;
+            solarShadowR = shadowGo.AddComponent<MeshRenderer>();
+            solarShadowR.shadowCastingMode = ShadowCastingMode.Off;
+            solarShadowR.receiveShadows = false;
+            solarShadowMaterial = MakeUnlit(Color.black);
+            MakeTransparent(solarShadowMaterial, true);
+            solarShadowMaterial.renderQueue = (int)RenderQueue.Transparent + 5;
+            solarShadowTexture = BuildSolarShadowTexture();
+            solarShadowMaterial.SetTexture("_BaseMap", solarShadowTexture);
+            solarShadowMaterial.SetTexture("_MainTex", solarShadowTexture);
+            solarShadowR.sharedMaterial = solarShadowMaterial;
+            solarShadowVertices = new Vector3[solarShadowDirs.Length];
+            solarShadowR.enabled = false;
+        }
+
+        Mesh BuildSolarShadowMesh(out Vector3[] directions)
+        {
+            const int rings = 8, segments = 32;
+            const float angularRadius = 0.045f;
+            directions = new Vector3[1 + rings * segments];
+            var uvs = new Vector2[directions.Length];
+            var triangles = new int[segments * (rings * 6 - 3)];
+            directions[0] = Vector3.up;
+            uvs[0] = new Vector2(0.5f, 0.5f);
+            int tri = 0;
+            for (int ring = 1; ring <= rings; ring++)
+            {
+                float theta = angularRadius * ring / rings;
+                float sinTheta = Mathf.Sin(theta);
+                for (int segment = 0; segment < segments; segment++)
+                {
+                    float angle = 2f * Mathf.PI * segment / segments;
+                    int index = 1 + (ring - 1) * segments + segment;
+                    directions[index] = new Vector3(sinTheta * Mathf.Cos(angle), Mathf.Cos(theta), sinTheta * Mathf.Sin(angle));
+                    uvs[index] = new Vector2(0.5f + 0.5f * sinTheta * Mathf.Cos(angle) / Mathf.Sin(angularRadius),
+                        0.5f + 0.5f * sinTheta * Mathf.Sin(angle) / Mathf.Sin(angularRadius));
+
+                    int next = 1 + (ring - 1) * segments + (segment + 1) % segments;
+                    int inner = ring == 1 ? 0 : 1 + (ring - 2) * segments + segment;
+                    int innerNext = ring == 1 ? 0 : 1 + (ring - 2) * segments + (segment + 1) % segments;
+                    if (ring == 1)
+                    {
+                        triangles[tri++] = 0; triangles[tri++] = next; triangles[tri++] = index;
+                    }
+                    else
+                    {
+                        triangles[tri++] = inner; triangles[tri++] = innerNext; triangles[tri++] = index;
+                        triangles[tri++] = innerNext; triangles[tri++] = next; triangles[tri++] = index;
+                    }
+                }
+            }
+
+            var mesh = new Mesh { name = "SolarEclipseShadow" };
+            mesh.vertices = new Vector3[directions.Length];
+            mesh.normals = directions;
+            mesh.uv = uvs;
+            mesh.triangles = triangles;
+            mesh.bounds = new Bounds(Vector3.zero, Vector3.one * (2f * (R + 1000f)));
+            return mesh;
+        }
+
+        static Texture2D BuildSolarShadowTexture()
+        {
+            const int size = 64;
+            var texture = new Texture2D(size, size, TextureFormat.RGBA32, false)
+            {
+                name = "SolarEclipseShadow",
+                wrapMode = TextureWrapMode.Clamp,
+                filterMode = FilterMode.Bilinear
+            };
+            var pixels = new Color[size * size];
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (x + 0.5f) / size * 2f - 1f;
+                    float dy = (y + 0.5f) / size * 2f - 1f;
+                    float edge = Mathf.Clamp01((Mathf.Sqrt(dx * dx + dy * dy) - 0.68f) / 0.32f);
+                    float alpha = 1f - edge * edge * (3f - 2f * edge);
+                    pixels[y * size + x] = new Color(1f, 1f, 1f, alpha);
+                }
+            texture.SetPixels(pixels);
+            texture.Apply();
+            return texture;
         }
 
         void BuildPrecip()
@@ -911,13 +1005,18 @@ namespace LivingPlanet
             float camDist = camPos.magnitude;
             float horizonNow = camDist > R ? Mathf.Sqrt(camDist * camDist - R * R) : R * 2f;
             cam.farClipPlane = Mathf.Max(7000f, horizonNow + 1000f, SkyDist + 500f);
-            // le jour est lié au temps simulé : le soleil décrit une spirale continue (pas de zigzag)
-            float dA = Mathf.Min(simDt * DaysPerYear * 2f * Mathf.PI, dt * 1.5f);
-            dayAngle += dA;
+            // le jour est lié au temps simulé : le soleil décrit une spirale continue (pas de zigzag).
+            // Le ciel ne recule jamais et ne dépasse le tick simulé que de deux ticks : sans cela, quand la
+            // simulation prend du retard en accéléré, le rattrapage faisait avancer étoiles et lune par à-coups.
             float tgtDays = (S.tick + 0.5f) / PlanetSim.TicksPerYear * DaysPerYear;
             if (!declInit) { vDays = tgtDays; }
-            vDays += dA / (2f * Mathf.PI);
-            vDays += (tgtDays - vDays) * Mathf.Min(1f, dt * 0.5f);
+            float wantDays = Mathf.Min(simDt * DaysPerYear, dt * 3f / (2f * Mathf.PI));
+            float allowed = Mathf.Max(0f, tgtDays - vDays) + 2f * DaysPerYear / PlanetSim.TicksPerYear;
+            float advDays = Mathf.Min(wantDays, allowed);
+            dayAngle += advDays * 2f * Mathf.PI;
+            vDays += advDays;
+            float gap = tgtDays - vDays;
+            if (gap > 0f) vDays += Mathf.Min(gap * Mathf.Min(1f, dt * 0.5f), dt * 0.05f);
             if (!declInit) { visDecl = S.Declination; declInit = true; }
             visDecl = S.AxialTilt * Mathf.Sin(2f * Mathf.PI * vDays / DaysPerYear);
             if (S.tick != lastTick) { lastTick = S.tick; MarkDirty(); }
@@ -965,7 +1064,7 @@ namespace LivingPlanet
             cloudTimer += dt;
             if (cloudTimer > 0.15f) { UpdateClouds(camPos, cloudTimer); cloudTimer = 0f; }
             TickBolts(dt);
-            UpdateSky(camPos);
+            UpdateSky(dt, camPos);
             UpdatePrecip(dt, camPos, camFwd);
         }
 
@@ -974,7 +1073,7 @@ namespace LivingPlanet
             for (int f = 0; f < 6; f++) RefreshFace(f);
         }
 
-        void UpdateSky(Vector3 camPos)
+        void UpdateSky(float dt, Vector3 camPos)
         {
             float decl = visDecl;
             float cd = Mathf.Cos(decl);
@@ -1050,6 +1149,23 @@ namespace LivingPlanet
             float sep = Vector3.Angle(MoonDir, -SunDir);
             EclipseAmount = Mathf.MoveTowards(EclipseAmount, 1f - Mathf.Clamp01(sep / 4f), 0.1f);
             moonR.sharedMaterial.SetColor("_BaseColor", Color.Lerp(new Color(0.78f, 0.78f, 0.8f), new Color(0.38f, 0.07f, 0.04f), EclipseAmount));
+            float solarSep = Vector3.Angle(MoonDir, SunDir);
+            float solarTarget = 1f - Mathf.Clamp01(solarSep / 3f);
+            SolarEclipseAmount = Mathf.MoveTowards(SolarEclipseAmount, solarTarget, dt * 1.5f);
+            solarShadowT.rotation = Quaternion.FromToRotation(Vector3.up, MoonDir);
+            solarShadowR.enabled = SolarEclipseAmount > 0.01f;
+            if (solarShadowR.enabled)
+            {
+                for (int i = 0; i < solarShadowDirs.Length; i++)
+                {
+                    Vector3 direction = solarShadowT.rotation * solarShadowDirs[i];
+                    int cell = G.CellFromDir(direction);
+                    float surface = Mathf.Max(S.SeaLevel, S.Ground(cell) + S.water[cell]);
+                    solarShadowVertices[i] = solarShadowDirs[i] * (R + surface + 1f);
+                }
+                solarShadowMesh.vertices = solarShadowVertices;
+                solarShadowMaterial.SetColor("_BaseColor", new Color(0.02f, 0.025f, 0.04f, SolarEclipseAmount * 0.62f));
+            }
             starsR.enabled = Atmo * DayFactor < 0.45f;
         }
 
@@ -1296,20 +1412,23 @@ namespace LivingPlanet
                 Quaternion rot = Quaternion.FromToRotation(Vector3.up, d);
 
                 // panache : des bouffées qui montent, grossissent, dérivent avec le vent puis s'évanouissent
-                int puffs = 4 + (int)(6f * pw);
+                // gonflement : fumerolles faibles, avec des jets ponctuels (env plus haut), pas de bombes sauf pendant un jet
+                bool swelling = v.age < 0;
+                float plume = swelling ? Mathf.Clamp01(env * 3f) : 1f;
+                int puffs = swelling ? 2 + (int)(4f * plume) : 4 + (int)(6f * pw);
                 for (int k = 0; k < puffs; k++)
                 {
                     float ph = Mathf.Repeat(t * 0.25f + k / (float)puffs, 1f);
-                    float h = ph * (7f + 14f * pw) * cs;
+                    float h = ph * (7f + 14f * pw) * cs * (0.25f + 0.75f * plume);
                     Vector3 driftDir = up * (float)System.Math.Sin(k * 1.7f) + side * (float)System.Math.Cos(k * 1.7f);
                     Vector3 blendedWind = Vector3.Lerp(wind, windAloft, ph); // plus la bouffée monte, plus elle suit le vent d'altitude
                     Vector3 driftPos = pos + d * h + driftDir * (cs * 0.4f * ph) + blendedWind * (ph * ph * cs * 6f);
-                    float sc = cs * (0.6f + 2.2f * ph) * (0.5f + 0.8f * pw);
+                    float sc = cs * (0.6f + 2.2f * ph) * (0.5f + 0.8f * pw) * (0.4f + 0.6f * plume);
                     smokeB.Add(Matrix4x4.TRS(driftPos, rot, Vector3.one * sc));
                 }
 
                 // bombes volcaniques : les blocs les plus gros, lancés en arc, retombent vers le rayon d'éjectas réel (voir Blast())
-                int bombs = pw > 0.3f ? 3 + (int)(5f * pw) : 0;
+                int bombs = pw > 0.3f && (!swelling || env > 0.2f) ? 3 + (int)(5f * pw) : 0;
                 float range = (2f + 7f * pw) * cs;
                 for (int k = 0; k < bombs; k++)
                 {
@@ -1385,6 +1504,7 @@ namespace LivingPlanet
                 Own(owned, F.mesh); Own(owned, F.renderMesh); Own(owned, F.waterMesh); Own(owned, F.riverMesh); Own(owned, F.tex);
             }
             Own(owned, waterMaterial);
+            Own(owned, solarShadowTexture);
             Own(owned, buckets); Own(owned, faunaB); Own(owned, cloudB);
             if (flowB != null) for (int l = 0; l < flowB.Length; l++) Own(owned, flowB[l]);
             Own(owned, new[] { icebergB, flameB, flameHot, smokeB, emberB, boltB,

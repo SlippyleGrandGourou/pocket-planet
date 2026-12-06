@@ -121,7 +121,9 @@ public static class FlowValidation
         volcano.magma[source] = 1f;
         double beforeVolcano = Solid(volcano);
         volcano.StartVolcano(source, 1f);
-        for (int i = 0; i < 20; i++) volcano.StepGeology();
+        var skipSwell = typeof(PlanetSim).GetMethod("StepVolcanoes", Private);
+        for (int i = 0; i < 30000 && volcano.volcanoes.Count > 0 && volcano.volcanoes[0].age < 0; i++) skipSwell.Invoke(volcano, null);
+        for (int i = 0; i < 60; i++) volcano.StepGeology();
         Near(beforeVolcano, Solid(volcano), "Area-weighted volcanic deposits and lava");
 
         var impact = new PlanetSim(g);

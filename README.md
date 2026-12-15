@@ -58,8 +58,18 @@ F12 ouvre les réglages de débogage, appliqués à la planète active et enregi
 le relief, l'eau, le climat, le vivant et les catastrophes ; les valeurs suivies de « × » multiplient le réglage
 normal. Le bouton de réinitialisation remet ces multiplicateurs à 1, sans modifier les valeurs absolues. L'amplitude
 des tsunamis sismiques ne modifie pas les ondes d'impact, dont la force dépend de la taille de l'astéroïde.
-Les tsunamis retrouvent leur mouvement antérieur ; un impact océanique utilise le cratère comme source de l'onde,
-sans ajouter une deuxième impulsion d'eau. En vitesse rapide, un tick de simulation est découpé en 28 phases réparties sur
+
+### Tsunamis
+
+La touche T et l'outil Tsunami fonctionnent aussi en vitesse rapide (×300) et très rapide (×1000 en débogage).
+La planète garde sa vitesse. Les vagues se propagent en temps réel, sauf réglage de débogage, et la pause les suspend.
+Changer de vitesse conserve les vagues en cours. Un déclenchement loin de la mer ou avec trois vagues déjà actives
+affiche le motif du refus et laisse le compteur inchangé.
+
+Les séismes sous-marins et les impacts océaniques suivent la même limite. Le journal annonce un tsunami uniquement
+si une onde a été créée. Un impact utilise le cratère comme source de l'onde, sans ajouter une deuxième impulsion d'eau.
+
+En vitesse rapide, un tick de simulation est découpé en 28 phases réparties sur
 plusieurs images (budget de 12 ms par image) et le tsunami dispose de son propre budget de 6 ms par image, pour éviter les
 saccades d'un tick entier. À la fin d'un tsunami, l'onde s'apaise jusqu'à ce que l'eau déposée sur les terres
 soit retombée (au plus 40 s après la fin normale), puis son rendu s'éteint en 4 s ; seules les faces touchées par l'onde sont
@@ -89,5 +99,7 @@ Unity -batchmode -quit -projectPath . -executeMethod MapValidation.Run -logFile 
 ```
 
 `FlowValidation.RunTsunami` lance seulement les contrôles du tsunami, notamment sa propagation en pleine mer,
-son apaisement, son impact sur les côtes et la reprise après sauvegarde.
+son impact sur les côtes, les commandes en accéléré, les changements de vitesse et la reprise après sauvegarde.
+`FlowValidation.RunTsunamiSettling` vérifie le retrait de l'eau sur les terres et la disparition de l'onde
+en vitesse normale et rapide.
 `FlowValidation.RunEvents` vérifie le filtrage des alertes, l'historique et la compatibilité des sauvegardes.

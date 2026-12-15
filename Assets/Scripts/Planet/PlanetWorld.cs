@@ -1103,7 +1103,14 @@ namespace LivingPlanet
         {
             int cur = 0;
             for (int i = 0; i < SpeedPresets.Length; i++) if (SpeedPresets[i] <= timeScale * 1.001f) cur = i;
-            timeScale = SpeedPresets[Mathf.Clamp(cur + dir, 0, MaxSpeedIndex)];
+            SelectSpeed(Mathf.Clamp(cur + dir, 0, MaxSpeedIndex));
+        }
+
+        void SelectSpeed(int index)
+        {
+            timeScale = SpeedPresets[index];
+            // Un séisme ou un tsunami peut être déclenché dans la même image.
+            Sim.fastForward = timeScale > 1f;
             paused = false;
         }
 
@@ -1122,7 +1129,7 @@ namespace LivingPlanet
             {
                 bool sel = !paused && Mathf.Approximately(timeScale, SpeedPresets[i]);
                 if (sel) GUI.color = new Color(0.45f, 1f, 0.5f);
-                if (GUI.Button(new Rect(r.x + (i + 1) * width, r.y, width - 4f, r.height), names[i], btn)) { timeScale = SpeedPresets[i]; paused = false; }
+                if (GUI.Button(new Rect(r.x + (i + 1) * width, r.y, width - 4f, r.height), names[i], btn)) SelectSpeed(i);
                 GUI.color = prev;
             }
         }

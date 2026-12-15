@@ -51,8 +51,7 @@ namespace LivingPlanet
         [NonSerialized] int tsunamiCellCount, tsunamiTouchedCount, tsunamiStampId;
         [NonSerialized] int[] tsunamiFaceCells = new int[6];
         [NonSerialized] float tsunamiFade, tsunamiSettleTimer;
-        // En accéléré, l'onde (simulée en temps réel) ne peut pas suivre le rythme des séismes : on ne la
-        // simule plus, l'évènement est seulement compté et annoncé.
+        // La vitesse du monde change la fréquence des séismes. Les ondes gardent leur horloge réelle.
         [NonSerialized] public bool fastForward;
         public readonly List<QuakeEvent> newQuakes = new List<QuakeEvent>();
         public readonly List<EventMsg> events = new List<EventMsg>();
@@ -560,8 +559,15 @@ namespace LivingPlanet
             bool tsunami = false;
             if (sea && mag >= 6f)
             {
-                tsunami = SpawnTsunami(c, Mathf.Min(9f, (mag - 5.3f) * 3f));
-                if (tsunami) msg += " - ALERTE TSUNAMI";
+                // En accéléré, des séismes rapprochés peuvent saturer les trois places.
+                // Signaler la limite dans le journal du séisme sans multiplier les alertes.
+                if (fastForward && tsunamis.Count >= MaxTsunamis)
+                    msg += " - pas de nouvelle onde (trois tsunamis déjà actifs)";
+                else
+                {
+                    tsunami = SpawnTsunami(c, Mathf.Min(9f, (mag - 5.3f) * 3f));
+                    if (tsunami) msg += " - ALERTE TSUNAMI";
+                }
             }
             Log(msg, c, mag >= 6.5f || tsunami);
         }
@@ -572,16 +578,19 @@ namespace LivingPlanet
         }
 
         // ------------------------------------------------------------ tsunamis
+        const int MaxTsunamis = 3;
+
+        bool TsunamiSlotAvailable(int c)
+        {
+            if (tsunamis.Count < MaxTsunamis) return true;
+            Log("Tsunami impossible : trois tsunamis sont déjà actifs.", c, true);
+            return false;
+        }
+
         public bool SpawnTsunami(int c, float amp)
         {
+            if (!TsunamiSlotAvailable(c)) return false;
             amp *= DebugFactor(DebugControl.TsunamiAmplitude);
-            if (fastForward)
-            {
-                if (amp <= 0f) return false;
-                tsunamiCount++;
-                return true;
-            }
-            if (tsunamis.Count >= 3) { Log("Tsunami impossible : trois tsunamis sont déjà actifs.", c, true); return false; }
             if (amp <= 0f) { Log("Tsunami impossible : amplitude insuffisante.", c, true); return false; }
             int radius = Mathf.Max(3, Mathf.RoundToInt(G.N * 0.025f));
             Region(c, radius * 2 + 2);
@@ -674,17 +683,7 @@ namespace LivingPlanet
 
         bool SpawnImpactTsunami(int c, float amp, List<int> cells, List<float> surfaces)
         {
-            if (fastForward)
-            {
-                if (cells.Count == 0) return false;
-                tsunamiCount++;
-                return true;
-            }
-            if (tsunamis.Count >= 3)
-            {
-                Log("Tsunami impossible : trois tsunamis sont déjà actifs.", c, true);
-                return false;
-            }
+            if (!TsunamiSlotAvailable(c)) return false;
             if (cells.Count == 0)
             {
                 Log("Tsunami impossible : aucune mer proche.", c, true);
@@ -711,18 +710,6 @@ namespace LivingPlanet
         public bool StepTsunamis(float dt)
         {
             if (dt <= 0f) return false;
-            if (fastForward && tsunamis.Count > 0)
-            {
-                // Passage en accéléré : l'onde en cours est abandonnée, l'hydrologie résorbera ce qu'il reste.
-                TrackTsunamiCells();
-                for (int i = 0; i < tsunamiCellCount; i++) tsunamiActive[tsunamiCells[i]] = 0;
-                Array.Clear(tsunamiMomentum, 0, tsunamiMomentum.Length);
-                Array.Clear(tsunamiFaceCells, 0, 6);
-                tsunamiCellCount = 0;
-                tsunamis.Clear();
-                tsunamiFade = 0f;
-                return true;
-            }
             if (tsunamis.Count == 0)
             {
                 if (tsunamiFade <= 0f) return false;

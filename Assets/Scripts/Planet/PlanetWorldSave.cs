@@ -164,6 +164,35 @@ namespace LivingPlanet
             return preview;
         }
 
+        // Les deux chemins capturent l'horloge et l'état du monde sur le même thread, entre deux phases.
+        void WriteSaveHeader(BinaryWriter w)
+        {
+            PlanetSave.WritePreview(w, MakePreview());
+            w.Write(tickPhase); w.Write(tickAccum);
+            w.Write(resolution); w.Write(radius); w.Write(curSeed); w.Write(dayMinutes); w.Write(ageGyr);
+            w.Write(planetName ?? "");
+            w.Write(timeScale); w.Write(paused); w.Write(autoVolcanoes); w.Write(autoAsteroids);
+            WriteVector(w, camPos); WriteRotation(w, camRot);
+            w.Write(view.ViewMode); w.Write(view.ShowPlants); w.Write(view.ShowClouds);
+            w.Write(view.ShowAtmosphere);
+            w.Write(view.HideWater);
+            for (int i = 0; i < PlanetView.FlowLayers; i++) w.Write(view.FlowOn[i]);
+            w.Write(view.vDays); w.Write(view.SaveDayAngle());
+            w.Write(sampleAcc); w.Write(lastQuakes); w.Write(lastSlides); w.Write(longCounter);
+            WriteRandomStates(w);
+            WriteSeries(w, sClimate); WriteSeries(w, sVeg); WriteSeries(w, sFauna); WriteSeries(w, sGeo); WriteSeries(w, sRes);
+        }
+
+        void ReadTickProgress(BinaryReader reader, int version)
+        {
+            // Les versions antérieures ne précisaient pas la prochaine phase à exécuter.
+            tickPhase = version >= 24 ? reader.ReadInt32() : 0;
+            tickAccum = version >= 24 ? reader.ReadSingle() : 0f;
+            if (tickPhase < 0 || tickPhase >= PhaseCount || float.IsNaN(tickAccum) ||
+                tickAccum < (tickPhase == 0 ? 0f : 1f) || tickAccum > MaxTickAccum)
+                throw new InvalidDataException("Progression du pas de simulation invalide.");
+        }
+
         bool SavePlanet()
         {
             try
@@ -171,22 +200,9 @@ namespace LivingPlanet
                 if (!FinishBackgroundSave(true)) return false;
                 if (!ready || view == null || string.IsNullOrEmpty(planetSavePath))
                     throw new InvalidOperationException("Aucune planète prête à sauvegarder.");
-                var preview = MakePreview();
                 PlanetSave.WriteFile(planetSavePath, w =>
                 {
-                    PlanetSave.WritePreview(w, preview);
-                    w.Write(resolution); w.Write(radius); w.Write(curSeed); w.Write(dayMinutes); w.Write(ageGyr);
-                    w.Write(planetName ?? "");
-                    w.Write(timeScale); w.Write(paused); w.Write(autoVolcanoes); w.Write(autoAsteroids);
-                    WriteVector(w, camPos); WriteRotation(w, camRot);
-                    w.Write(view.ViewMode); w.Write(view.ShowPlants); w.Write(view.ShowClouds);
-                    w.Write(view.ShowAtmosphere);
-                    w.Write(view.HideWater);
-                    for (int i = 0; i < PlanetView.FlowLayers; i++) w.Write(view.FlowOn[i]);
-                    w.Write(view.vDays); w.Write(view.SaveDayAngle());
-                    w.Write(sampleAcc); w.Write(lastQuakes); w.Write(lastSlides); w.Write(longCounter);
-                    WriteRandomStates(w);
-                    WriteSeries(w, sClimate); WriteSeries(w, sVeg); WriteSeries(w, sFauna); WriteSeries(w, sGeo); WriteSeries(w, sRes);
+                    WriteSaveHeader(w);
                     PlanetSave.WriteObject(w, Sim);
                     PlanetSave.WriteObject(w, Eco);
                     PlanetSave.WriteObject(w, Fauna);
@@ -211,26 +227,11 @@ namespace LivingPlanet
             if (backgroundSave != null) return;
             try
             {
-                var preview = MakePreview();
                 byte[] header;
                 using (var stream = new MemoryStream())
                 {
                     using (var w = new BinaryWriter(stream, System.Text.Encoding.UTF8, true))
-                    {
-                        PlanetSave.WritePreview(w, preview);
-                        w.Write(resolution); w.Write(radius); w.Write(curSeed); w.Write(dayMinutes); w.Write(ageGyr);
-                        w.Write(planetName ?? "");
-                        w.Write(timeScale); w.Write(paused); w.Write(autoVolcanoes); w.Write(autoAsteroids);
-                        WriteVector(w, camPos); WriteRotation(w, camRot);
-                        w.Write(view.ViewMode); w.Write(view.ShowPlants); w.Write(view.ShowClouds);
-                        w.Write(view.ShowAtmosphere);
-                        w.Write(view.HideWater);
-                        for (int i = 0; i < PlanetView.FlowLayers; i++) w.Write(view.FlowOn[i]);
-                        w.Write(view.vDays); w.Write(view.SaveDayAngle());
-                        w.Write(sampleAcc); w.Write(lastQuakes); w.Write(lastSlides); w.Write(longCounter);
-                        WriteRandomStates(w);
-                        WriteSeries(w, sClimate); WriteSeries(w, sVeg); WriteSeries(w, sFauna); WriteSeries(w, sGeo); WriteSeries(w, sRes);
-                    }
+                        WriteSaveHeader(w);
                     header = stream.ToArray();
                 }
                 var sim = PlanetSave.Capture(Sim);
@@ -515,6 +516,7 @@ namespace LivingPlanet
             {
                 PlanetSave.ReadFile(path, (r, version) =>
                 {
+                    ReadTickProgress(r, version);
                     int n = r.ReadInt32();
                     float savedRadius = r.ReadSingle();
                     int savedSeed = r.ReadInt32();
@@ -654,9 +656,10 @@ namespace LivingPlanet
                     SetLoadPhase(1, 1f, "Planète prête");
                     cam.transform.SetPositionAndRotation(camPos, camRot);
                     cam.nearClipPlane = 0.5f;
-                    fpMode = false; flyT = 1f; tickAccum = 0f; tickPhase = 0;
+                    fpMode = false; flyT = 1f;
                     pauseMenu = false; toolTab = -1;
-                    timeScale = 1f; paused = false;
+                    timeScale = Mathf.Min(timeScale, SpeedPresets[MaxSpeedIndex]);
+                    Sim.fastForward = timeScale > 1f;
                     planetSavePath = path;
                     nextAutoSave = Time.realtimeSinceStartup + AutoSaveInterval;
                     quitSaved = false;

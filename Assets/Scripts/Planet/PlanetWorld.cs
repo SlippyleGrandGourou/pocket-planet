@@ -67,6 +67,7 @@ namespace LivingPlanet
             loadPhase = 0;
         }
         void SetLoadPhase(int phase, float t, string text) { loadPhase = phase; loadPhaseT[phase] = Mathf.Clamp01(t); status = text; }
+        const float MaxTickAccum = 6f;
         float tickAccum;
         int tickPhase;
         float fps = 60f;
@@ -252,7 +253,7 @@ namespace LivingPlanet
 
             camPos = new Vector3(0.35f, 0.25f, 1f).normalized * (radius + 300f + radius * 0.75f);
             camRot = Quaternion.LookRotation(-camPos.normalized, Vector3.up);
-            tickAccum = 0f; paused = false; timeScale = 1f;
+            tickPhase = 0; tickAccum = 0f; paused = false; timeScale = 1f;
             fpMode = false; flyT = 1f;
             cam.nearClipPlane = 0.5f;
             ready = true;
@@ -280,19 +281,12 @@ namespace LivingPlanet
             {
                 simDt = Time.deltaTime * timeScale / yearSeconds;
                 tickAccum += Time.deltaTime * timeScale * (PlanetSim.TicksPerYear / yearSeconds);
-                if (tickAccum > 6f) tickAccum = 6f;
+                if (tickAccum > MaxTickAccum) tickAccum = MaxTickAccum;
                 var sw = Stopwatch.StartNew();
                 int done = 0;
                 while (tickPhase > 0 || tickAccum >= 1f)
                 {
-                    StepPhase(tickPhase++);
-                    if (tickPhase >= PhaseCount)
-                    {
-                        tickPhase = 0;
-                        TickStats(yearSeconds / PlanetSim.TicksPerYear);
-                        done++;
-                        tickAccum -= 1f;
-                    }
+                    if (AdvanceTickPhase()) done++;
                     if (sw.Elapsed.TotalMilliseconds > tickBudgetMs)
                     {
                         if (tickAccum > 2f) tickAccum = 2f;
@@ -340,6 +334,17 @@ namespace LivingPlanet
         // Un tick est découpé en phases exécutées dans le même ordre que StepOnce ; en accéléré, la boucle
         // principale les répartit sur plusieurs images au lieu de figer l'affichage pendant un tick entier.
         const int PhaseFauna = 13, PhaseGas = PhaseFauna + FaunaSubstepsPerTick, PhaseCount = PhaseGas + 3;
+
+        // Depuis la sauvegarde v24, l'ordre de ces phases fait partie du format de reprise.
+        bool AdvanceTickPhase()
+        {
+            StepPhase(tickPhase);
+            if (++tickPhase < PhaseCount) return false;
+            tickPhase = 0;
+            TickStats(yearSeconds / PlanetSim.TicksPerYear);
+            tickAccum -= 1f;
+            return true;
+        }
 
         void StepOnce()
         {

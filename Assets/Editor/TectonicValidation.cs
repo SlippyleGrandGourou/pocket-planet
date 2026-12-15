@@ -1474,11 +1474,19 @@ public static class TectonicValidation
             var zone = (float[])typeof(PlanetSim).GetField("foldZone", Private).GetValue(planet);
             var band = (float[])typeof(PlanetSim).GetField("foldBandpass", Private).GetValue(planet);
             var anchor = (int[])typeof(PlanetSim).GetField("foldAnchor", Private).GetValue(planet);
+            var peak = (float[])typeof(PlanetSim).GetField("foldPeak", Private).GetValue(planet);
+            // Les repères du profil sont fixes. Éviter qu'une rotation transporte la crête
+            // hors de la cellule de référence pendant la mesure.
+            var rates = (float[])typeof(PlanetSim).GetField("rate", Private).GetValue(planet);
+            rates[0] = 0f;
             for (int c = 0; c < planet.M; c++)
             {
                 planet.plate[c] = 0; planet.rock[c] = 100f; planet.sed[c] = 0f; planet.magmaInflation[c] = 0f;
                 planet.conv[c] = planet.rift[c] = 0f; zone[c] = 1f; band[c] = 0f;
                 anchor[c] = planet == s ? c : distant;
+                // Le relief synthétique remplace la chaîne de 30 unités de FoldBoundaryPlanet.
+                // Le plafond de soulèvement doit aussi se référer à cette nouvelle chaîne.
+                peak[c] = planet.Ground(c);
             }
             for (int j = 28; j <= 36; j++)
                 for (int i = 23; i <= 31; i++)
@@ -1488,17 +1496,28 @@ public static class TectonicValidation
                 }
             band[crest] = 10f;
         }
+        // Une vallée qui part de −40 peut épuiser sa colonne de manteau avant de
+        // rejoindre sa crête. Reproduire le cycle de roche de StepTectonics.
+        var balance = typeof(PlanetSim).GetMethod("BalanceMantle", Private);
+        var circulate = typeof(PlanetSim).GetMethod("CirculateMantle", Private);
+        object[] step = { 0.2f };
+        void Advance(PlanetSim planet)
+        {
+            Move(planet, 0.2f);
+            balance.Invoke(planet, step);
+            circulate.Invoke(planet, step);
+        }
         double before = SolidWithMantle(s), farBefore = SolidWithMantle(far);
-        for (int i = 0; i < 80; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        for (int i = 0; i < 80; i++) { Advance(s); Advance(far); }
         float ridge = s.Ground(crest) - s.SeaLevel;
         float floor = s.Ground(valley) - s.SeaLevel;
         Debug.Log($"SUBMERGED FOLD ridge={ridge:F2} valley={floor:F2} ratio={floor / ridge:F3}");
         Check(ridge > 0f && floor > -30f, "Submerged fold valley did not rise significantly: " + floor);
-        for (int i = 0; i < 80; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        for (int i = 0; i < 80; i++) { Advance(s); Advance(far); }
         ridge = s.Ground(crest) - s.SeaLevel;
         floor = s.Ground(valley) - s.SeaLevel;
         Debug.Log($"SUBMERGED FOLD LATER ridge={ridge:F2} valley={floor:F2} ratio={floor / ridge:F3}");
-        for (int i = 0; i < 80; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        for (int i = 0; i < 80; i++) { Advance(s); Advance(far); }
         ridge = s.Ground(crest) - s.SeaLevel;
         floor = s.Ground(valley) - s.SeaLevel;
         Debug.Log($"SUBMERGED FOLD FINAL ratio={floor / ridge:F3}");
@@ -1507,14 +1526,19 @@ public static class TectonicValidation
             "Submerged valley uplift changed crust volume");
         Check(ridge > 0f && floor / ridge >= 0.45f && floor / ridge <= 0.75f,
             "Submerged valley did not continue rising toward its nearby ridge: " + floor / ridge);
-        for (int i = 0; i < 160; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        for (int i = 0; i < 160; i++) { Advance(s); Advance(far); }
         ridge = s.Ground(crest) - s.SeaLevel;
         floor = s.Ground(valley) - s.SeaLevel;
         float farRatio = (far.Ground(valley) - far.SeaLevel) / (far.Ground(crest) - far.SeaLevel);
-        Debug.Log($"SUBMERGED FOLD NEAR/FAR ratios={floor / ridge:F3}/{farRatio:F3}");
+        Debug.Log($"SUBMERGED FOLD NEAR/FAR ratios={floor / ridge:R}/{farRatio:R}");
+        // Loin de la chaîne, 45 % est la cible asymptotique. Vérifier la convergence
+        // à la précision des float, même si le dernier arrondi se fait par défaut.
         Check(ridge > 0f && floor / ridge >= 0.60f && floor / ridge <= 0.75f &&
-            farRatio >= 0.45f && farRatio < floor / ridge - 0.05f,
-            "Distant submerged valley did not rise less than the nearby valley: " + farRatio);
+            Mathf.Approximately(farRatio, 0.45f) && farRatio < floor / ridge - 0.05f,
+            "Submerged valleys did not reach their respective targets: " + floor / ridge + "/" + farRatio);
+        Check(Math.Abs(SolidWithMantle(s) - before) < Math.Abs(before) * 0.00002 &&
+            Math.Abs(SolidWithMantle(far) - farBefore) < Math.Abs(farBefore) * 0.00002,
+            "Submerged valley uplift changed rock volume after settling");
     }
 
     public static void RunSubmergedFoldValleys()

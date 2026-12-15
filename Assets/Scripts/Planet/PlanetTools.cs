@@ -191,6 +191,10 @@ namespace LivingPlanet
                     GUI.Label(new Rect(toolRect.x + 10, y, w - 20, 22), "Catastrophe (clic sur la planète)", style); y += 24;
                     disSel = GUI.SelectionGrid(new Rect(toolRect.x + 10, y, w - 20, 114), disSel, PlanetSim.DisasterNames, 2, btn); y += 122;
                     disInt = ToolSlider(ref y, toolRect, "Intensité", disInt, 0f, 1f, "0.00");
+                    if (disSel == 0 || disSel == 7)
+                        GUI.Label(new Rect(toolRect.x + 10, y, w - 20, 66), disSel == 0
+                            ? "Le dôme monte puis explose en 6 secondes de jeu, quelle que soit la vitesse de la planète."
+                            : "Les poussées suivent le temps géologique. Le délai dépend du site et de la vitesse de la planète.", wrapStyle);
                     break;
                 case 3:
                     GUI.Label(new Rect(toolRect.x + 10, y, w - 20, 22), "Espèce à introduire (clic sur la planète)", style); y += 24;

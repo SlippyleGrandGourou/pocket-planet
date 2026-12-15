@@ -37,11 +37,7 @@ Tout le code de jeu est dans `Assets/Scripts/Planet/`, espace de noms `LivingPla
 | Mode humain | C (Alt libère la souris, Espace pour sauter) |
 | Voir à travers les nuages | X |
 | Afficher les plantes | V |
-| Volcan, incendie, déluge | B, F, G |
-
-Les volcans commencent par plusieurs poussées de magma (2 à 6) : chacune gonfle le sol en dôme puis retombe en laissant de la roche solidifiée (prélevée dans le manteau), ce qui construit montagnes ou îles ; la dernière poussée reste gonflée jusqu'à l'explosion, qui laisse un cratère, puis une caldeira s'effondre en fin d'éruption. La durée de montée (≈ 40 pas à 24 000 pas, soit de quelques semaines à ~160 ans) et celle de l'éruption (0,3× à 15×) varient d'un volcan à l'autre, sans changer la matière émise. Validation : `TectonicValidation.RunVolcanoRegressions`.
-
-Pendant la montée, le volcan fume en continu et lance des jets de gaz et de cendres de plus en plus fréquents. À l'explosion, un flanc entier peut s'effondrer avant le cratère (chance de 8 % à ~68 % selon la puissance et l'explosivité, comme le Mont Saint Helens) : avalanche de débris et coulées pyroclastiques vers ce côté. Les volcans explosifs envoient aussi une part de leurs retombées en coulées pyroclastiques (qui brûlent la vie et comblent les creux), et les volcans effusifs émettent surtout des coulées de lave, parfois depuis un évent de flanc. Toute la matière est conservée.
+| Éruption rapide, incendie, déluge | B, F, G |
 | Séisme, tsunami, éboulement | K, T, L |
 | Astéroïde (impact, explosion, météore) | M, N, J |
 | Aide, infos, diagnostic de cellule | H, I, ù |
@@ -66,9 +62,25 @@ soit retombée (au plus 40 s après la fin normale), puis son rendu s'éteint en
 rafraîchies. Un impact oblique creuse un cratère ouvert côté arrivée, avec un bourrelet plus haut côté opposé et un sillon
 sur le relief d'arrivée.
 
+### Volcans
+
+Dans **Catastrophes**, choisissez un mode, réglez l’intensité puis cliquez sur la planète.
+
+- **Éruption** fait monter le dôme en six secondes de jeu, puis déclenche l’explosion et les coulées. La touche **B** lance la même séquence avec une puissance aléatoire. La vitesse de la planète ne change pas la durée de cette montée. La pause la suspend.
+- **Montée de magma** suit le rythme des volcans naturels. Selon le lieu et la puissance, la montée dure de 40 à environ 24 000 pas géologiques.
+
+Une icône signale le dernier site sélectionné. Au-dessus du journal, le suivi indique la poussée en cours et le délai estimé avant l’explosion. Pour la montée géologique, l’estimation utilise la vitesse mesurée si elle est disponible. Un clic sur le suivi ou sur un événement centre la caméra et conserve la vitesse et la pause. Un nouveau clic avec l’outil sur un volcan actif le sélectionne sans le redémarrer.
+
+Chaque poussée gonfle le sol et laisse de la roche solidifiée prélevée dans le manteau. La dernière forme le dôme qui éclate. Le volcan peut émettre des cendres, des coulées pyroclastiques et de la lave. Un flanc peut s’effondrer et une caldeira peut se former en fin d’éruption. Un réservoir épuisé empêche l’éruption.
+
+`TectonicValidation.RunVolcanoRegressions` vérifie les deux modes, la formation du dôme, les dépôts et le bilan de matière.
+
 ## Sauvegardes
 
 Les planètes sont enregistrées dans le dossier `Planets` de `Application.persistentDataPath`, avec une sauvegarde automatique toutes les 5 minutes et à la fermeture.
+
+Le format 25 conserve le site suivi, la progression de la séquence rapide et le mode de chaque volcan et coulée.
+Les volcans et les coulées des versions antérieures gardent leur rythme géologique.
 
 Depuis le format 24, la sauvegarde automatique et celle de fin de partie conservent la prochaine phase à exécuter
 et le temps déjà accumulé. La reprise conserve la pause (P) et la vitesse choisie, dans la limite des vitesses autorisées.

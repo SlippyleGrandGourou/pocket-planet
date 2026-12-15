@@ -7,7 +7,13 @@ namespace LivingPlanet
     // panache de cendres emporté par le vent (voir StepWeather) et effondrement final (caldeira) pour les grosses éruptions.
     public sealed partial class PlanetSim
     {
-        struct LavaFlow { public int cell, steps; public float vol; }
+        struct LavaFlow { public int cell, steps; public float vol; public bool rapid; }
+
+        // Les pouvoirs du joueur ont leur propre horloge. Les volcans naturels restent au pas géologique.
+        public const int EruptionStepsPerSecond = 10;
+        const int RapidSwell = 6 * EruptionStepsPerSecond;
+        float eruptionSteps;
+        int trackedVolcano = -1;
 
         readonly List<LavaFlow> lavaFlows = new List<LavaFlow>(64);
         readonly PlanetRandom volRnd = new PlanetRandom(9137);
@@ -58,41 +64,76 @@ namespace LivingPlanet
             }
         }
 
-        public void StartVolcano(int cell)
-        {
-            if (cell < 0 || cell >= M) return;
-            float r = (float)volRnd.NextDouble();
-            float p = 0.15f + 0.85f * r * r * Mathf.Clamp(0.6f + magma[cell], 0.6f, 1.6f);
-            StartVolcano(cell, Mathf.Clamp(p, 0.15f, 1f));
-        }
+        public void StartVolcano(int cell) => BeginVolcano(cell, null, player: false, rapid: false);
+        public void StartVolcano(int cell, float power) => BeginVolcano(cell, power, player: false, rapid: false);
 
-        // power 0..1 : intensité (quantité de magma + explosivité)
-        public void StartVolcano(int cell, float power)
+        public void TriggerVolcano(int cell, float? power = null, bool rapid = true)
+            => BeginVolcano(cell, power, player: true, rapid: rapid);
+
+        void BeginVolcano(int cell, float? requestedPower, bool player, bool rapid)
         {
             if (cell < 0 || cell >= M) return;
             for (int i = 0; i < volcanoes.Count; i++)
-                if (volcanoes[i].cell == cell) return;
-            power = Mathf.Clamp01(power * DebugFactor(DebugControl.VolcanoPower));
+            {
+                if (volcanoes[i].cell != cell) continue;
+                if (player)
+                {
+                    trackedVolcano = cell;
+                    Log("Volcan déjà actif (" + Where(cell) + ")", cell, true);
+                }
+                return;
+            }
             float recharge = Mathf.Min(Mathf.Max(0f, 0.9f - magma[cell]), mantleSolid[cell] / MagmaSolidScale);
-            mantleSolid[cell] -= recharge * MagmaSolidScale;
-            magma[cell] += recharge;
-            if (magma[cell] < 0.04f)
+            if (magma[cell] + recharge < 0.04f)
             {
                 Log("Éruption impossible : réservoir magmatique épuisé (" + Where(cell) + ")", cell, true);
                 return;
             }
-            int total = Mathf.Max(20, (int)((70 + 230f * power) * EruptionScale(cell, power)));
-            volcanoes.Add(new Volcano { cell = cell, left = total, total = total, age = -SwellTicks(cell, power), power = power, env = 0f });
+            float power;
+            if (requestedPower.HasValue) power = requestedPower.Value;
+            else
+            {
+                float r = (float)volRnd.NextDouble();
+                power = Mathf.Clamp(0.15f + 0.85f * r * r * Mathf.Clamp(0.6f + magma[cell], 0.6f, 1.6f), 0.15f, 1f);
+            }
+            power = Mathf.Clamp01(power * DebugFactor(DebugControl.VolcanoPower));
+            mantleSolid[cell] -= recharge * MagmaSolidScale;
+            magma[cell] += recharge;
+            var v = new Volcano { cell = cell, power = power, rapid = rapid, env = player ? 0.04f : 0f };
+            v.total = v.left = Mathf.Max(20, (int)((70 + 230f * power) * DurationScale(v)));
+            v.age = -SwellDuration(v);
+            volcanoes.Add(v);
+            if (player) trackedVolcano = cell;
             newQuakes.Add(new QuakeEvent { dir = G.Dir[cell], mag = 3f + 2f * power });
-            Log("Le magma monte sous " + Where(cell) + " : le sol gonfle", cell, power >= 0.7f);
+            Log((rapid ? "Éruption provoquée, montée du magma" : "Le magma monte") + " (" + Where(cell) + ")",
+                cell, player || power >= 0.7f);
         }
+
+        public bool TrackedVolcano(out Volcano v, out int pulse, out int pulses)
+        {
+            for (int i = 0; i < volcanoes.Count; i++)
+                if (volcanoes[i].cell == trackedVolcano)
+                {
+                    v = volcanoes[i];
+                    pulses = SwellPulses(v.cell, v.power);
+                    pulse = SwellSlot(v, v.age) + 1;
+                    return true;
+                }
+            v = default;
+            pulse = pulses = 0;
+            return false;
+        }
+
+        static int SwellDuration(Volcano v) => v.rapid ? RapidSwell : SwellTicks(v.cell, v.power);
+        static float DurationScale(Volcano v) => v.rapid ? 1f : EruptionScale(v.cell, v.power);
 
         // Montée du magma : plusieurs poussées successives. Chacune gonfle le sol en dôme (inflation de la chambre,
         // sans matière ajoutée) puis retombe en laissant une part de roche solidifiée (soulevée depuis le manteau),
         // ce qui construit montagnes ou îles. La dernière poussée reste gonflée jusqu'à l'explosion (voir StepVolcanoes).
         // L'âge d'un volcan est négatif tant qu'il gonfle ; durée, nombre de poussées et état se déduisent de
-        // (cellule, puissance, âge) seuls : aucun champ sauvegardé en plus.
+        // la cellule, la puissance, l'âge et le mode de déclenchement.
         [System.NonSerialized] float[] domeLift;
+        [System.NonSerialized] bool domeDirty;
 
         static float Hash01(int a, int b, int salt)
         {
@@ -133,7 +174,7 @@ namespace LivingPlanet
         void SwellState(Volcano v, int age, out float dome, out float build)
         {
             if (age >= 0) { dome = 0f; build = 1f; return; }
-            int swell = SwellTicks(v.cell, v.power);
+            int swell = SwellDuration(v);
             int n = SwellPulses(v.cell, v.power);
             float u = Mathf.Clamp01((age + swell) / (float)swell);
             float x = u * n;
@@ -149,7 +190,7 @@ namespace LivingPlanet
 
         static int SwellSlot(Volcano v, int age)
         {
-            int swell = SwellTicks(v.cell, v.power);
+            int swell = SwellDuration(v);
             float u = Mathf.Clamp01((age + swell) / (float)swell);
             return Mathf.Min((int)(u * SwellPulses(v.cell, v.power)), SwellPulses(v.cell, v.power) - 1);
         }
@@ -161,11 +202,14 @@ namespace LivingPlanet
             return k * k;
         }
 
-        // Après un chargement, domeLift est reconstruit depuis les volcans (l'inflation sauvegardée contient déjà le dôme).
+        // Même calcul avant et après sauvegarde. Accumuler les deltas laissait des résidus
+        // d'arrondi après l'explosion. Seul StepMagma a besoin de cette carte.
         void EnsureDome()
         {
-            if (domeLift != null) return;
-            domeLift = new float[M];
+            if (domeLift != null && !domeDirty) return;
+            if (domeLift == null) domeLift = new float[M];
+            else System.Array.Clear(domeLift, 0, M);
+            domeDirty = false;
             for (int i = 0; i < volcanoes.Count; i++)
             {
                 var v = volcanoes[i];
@@ -182,7 +226,7 @@ namespace LivingPlanet
         // Fait avancer le gonflement de fromAge à toAge : dôme transitoire (inflation) + roche solidifiée prélevée dans le manteau.
         void MoveDome(Volcano v, int fromAge, int toAge, bool solidify = true)
         {
-            EnsureDome();
+            domeDirty = true;
             float domeA, buildA, domeB, buildB;
             SwellState(v, fromAge, out domeA, out buildA);
             SwellState(v, toAge, out domeB, out buildB);
@@ -198,7 +242,7 @@ namespace LivingPlanet
                 if (change != 0f && regionG[j] < radius)
                 {
                     float delta = change * DomeShape(regionG[j], radius);
-                    rock[c] += delta; magmaInflation[c] += delta; domeLift[c] += delta;
+                    rock[c] += delta; magmaInflation[c] += delta;
                 }
                 if (buildChange > 0f && regionG[j] < buildRadius)
                 {
@@ -216,7 +260,7 @@ namespace LivingPlanet
         {
             float explosivity = VolcanoExplosivity(v.cell);
             string kind = explosivity > 0.65f ? "stratovolcan" : (explosivity < 0.35f ? "volcan-bouclier" : "cône de scories");
-            Log("Le dôme explose : éruption de " + kind + " (" + Where(v.cell) + ")", v.cell, v.power >= 0.7f);
+            Log("Le dôme explose : éruption de " + kind + " (" + Where(v.cell) + ")", v.cell, v.cell == trackedVolcano || v.power >= 0.7f);
         }
 
         float VolcanoExplosivity(int c)
@@ -232,11 +276,34 @@ namespace LivingPlanet
             return prog < 0.12f ? prog / 0.12f : Mathf.Exp(-(prog - 0.12f) * 2.2f);
         }
 
-        void StepVolcanoes()
+        void StepVolcanoes() => AdvanceVolcanoes(rapid: false);
+
+        internal void ValidateEruptionClock()
+        {
+            if (!(eruptionSteps >= 0f && eruptionSteps < 1f) || trackedVolcano < -1 || trackedVolcano >= M)
+                throw new System.IO.InvalidDataException("Suivi volcanique invalide.");
+        }
+
+        public void StepPlayerEruptions(float dt)
+        {
+            if (!(dt > 0f) || float.IsInfinity(dt)) return;
+            if (!volcanoes.Exists(v => v.rapid) && !lavaFlows.Exists(f => f.rapid))
+            {
+                eruptionSteps = 0f;
+                return;
+            }
+            eruptionSteps += dt * EruptionStepsPerSecond;
+            int steps = Mathf.FloorToInt(eruptionSteps);
+            eruptionSteps -= steps;
+            for (int i = 0; i < steps; i++) AdvanceVolcanoes(rapid: true);
+        }
+
+        void AdvanceVolcanoes(bool rapid)
         {
             for (int i = volcanoes.Count - 1; i >= 0; i--)
             {
                 var v = volcanoes[i];
+                if (v.rapid != rapid) continue;
                 int vc = v.cell;
                 float domePeak = 0f;
                 if (v.age < 0)
@@ -244,6 +311,11 @@ namespace LivingPlanet
                     if (magma[vc] < 0.04f)
                     {
                         MoveDome(v, v.age, 0, false);
+                        if (trackedVolcano == vc)
+                        {
+                            trackedVolcano = -1;
+                            Log("Montée interrompue, réservoir épuisé (" + Where(vc) + ")", vc, true);
+                        }
                         volcanoes.RemoveAt(i);
                         continue;
                     }
@@ -262,7 +334,7 @@ namespace LivingPlanet
                         }
                         // Le volcan fume en continu et lance des jets de gaz et de cendres de temps à autre,
                         // de plus en plus souvent à mesure que la pression monte.
-                        float pressure = 1f + v.age / (float)SwellTicks(vc, v.power);
+                        float pressure = 1f + v.age / (float)SwellDuration(v);
                         bool jet = Hash01(vc, (v.age + 1000000) / 8, 20) < 0.03f + 0.12f * pressure * pressure;
                         v.env = 0.04f + 0.04f * pressure + (jet ? 0.12f + 0.2f * v.power : 0f);
                         if (jet) ash[vc] = Mathf.Min(2f, ash[vc] + 0.05f);
@@ -286,10 +358,12 @@ namespace LivingPlanet
                     Blast(vc, Mathf.Max(pw * explosive, 0.25f * pw), domePeak, explosive);
                 }
 
-                float draw = Mathf.Min(magma[vc], 0.012f * (0.4f + pw) * env / EruptionScale(vc, pw));
+                float draw = Mathf.Min(magma[vc], 0.012f * (0.4f + pw) * env / DurationScale(v));
                 magma[vc] -= draw;
                 float erupted = draw * MagmaSolidScale;
                 float tephra = erupted * explosive * 0.55f;
+                // La part pyroclastique est prélevée sur les cendres et ne redevient pas de la lave.
+                float lavaVolume = erupted - tephra;
                 // Effondrement de la colonne éruptive : une part des retombées dévale les pentes en coulée pyroclastique.
                 if (tephra > 0f && explosive > 0.5f && env > 0.4f && volRnd.NextDouble() < 0.04)
                 {
@@ -315,7 +389,6 @@ namespace LivingPlanet
                     else rock[vc] += tephra;
                 }
 
-                float lavaVolume = erupted - tephra;
                 float edifice = lavaVolume * Mathf.Lerp(0.3f, 0.75f, explosive);
                 DepositVolcanicEdifice(vc, edifice, explosive, pw);
                 rockT[vc] = Basalt; ore[vc] = 0;
@@ -331,7 +404,7 @@ namespace LivingPlanet
                         if (n >= 0) vent = n;
                     }
                 if (flow > 0f && lavaFlows.Count < 96)
-                    lavaFlows.Add(new LavaFlow { cell = vent, steps = 0, vol = flow * G.Area[vc] / G.Area[vent] });
+                    lavaFlows.Add(new LavaFlow { rapid = rapid, cell = vent, steps = 0, vol = flow * G.Area[vc] / G.Area[vent] });
                 else DepositVolcanicEdifice(vc, flow, explosive, pw);
 
                 v.age++;
@@ -341,11 +414,12 @@ namespace LivingPlanet
                 {
                     float caldera = pw * Mathf.Lerp(0.5f, 1f, explosive);
                     if (caldera > 0.2f) Collapse(vc, caldera);
+                    if (trackedVolcano == vc) trackedVolcano = -1;
                     volcanoes.RemoveAt(i);
                 }
                 else volcanoes[i] = v;
             }
-            StepLavaFlows();
+            StepLavaFlows(rapid);
         }
 
         void DepositVolcanicEdifice(int center, float amount, float explosive, float power)
@@ -616,11 +690,12 @@ namespace LivingPlanet
             terrainDirty = true;
         }
 
-        void StepLavaFlows()
+        void StepLavaFlows(bool rapid)
         {
             for (int i = lavaFlows.Count - 1; i >= 0; i--)
             {
                 var f = lavaFlows[i];
+                if (f.rapid != rapid) continue;
                 bool alive = true;
                 for (int m = 0; m < 2 && alive; m++)
                 {

@@ -13,6 +13,7 @@ public static class MapValidation
     {
         HistoryRoundTrip();
         RandomRoundTrip();
+        LegacyEruptions();
         SaveRoundTrip();
         SaveRoundTrip(6, false);  // après la géologie
         SaveRoundTrip(27, true);  // compteur déjà incrémenté, dernière phase encore due
@@ -46,6 +47,42 @@ public static class MapValidation
             Debug.Log("MAP VALIDATION PASSED");
         }
         finally { UnityEngine.Object.DestroyImmediate(go); }
+    }
+
+    static void LegacyEruptions()
+    {
+        // En v24, ni les volcans ni les coulées ne contenaient de champ rapid.
+        var save = typeof(PlanetSim).Assembly.GetType("LivingPlanet.PlanetSave");
+        var read = save.GetMethod("ReadFields", BindingFlags.Static | BindingFlags.NonPublic);
+        var flow = typeof(PlanetSim).GetNestedType("LavaFlow", BindingFlags.NonPublic);
+        foreach (var type in new[] { typeof(PlanetSim.Volcano), flow })
+        {
+            using var stream = new MemoryStream();
+            using (var w = new BinaryWriter(stream, System.Text.Encoding.UTF8, true))
+            {
+                w.Write(type == flow ? 3 : 6);
+                w.Write("cell"); w.Write(42);
+                if (type == flow)
+                {
+                    w.Write("steps"); w.Write(2);
+                    w.Write("vol"); w.Write(1f);
+                }
+                else
+                {
+                    w.Write("age"); w.Write(-700);
+                    w.Write("env"); w.Write(0.1f);
+                    w.Write("left"); w.Write(100);
+                    w.Write("power"); w.Write(0.5f);
+                    w.Write("total"); w.Write(100);
+                }
+            }
+            stream.Position = 0;
+            object value = Activator.CreateInstance(type);
+            using var reader = new BinaryReader(stream);
+            read.Invoke(null, new object[] { reader, value, 1000, 24, null, null });
+            Check((int)type.GetField("cell").GetValue(value) == 42 && !(bool)type.GetField("rapid").GetValue(value)
+                && stream.Position == stream.Length, "Legacy volcano or lava clock changed");
+        }
     }
 
     static void SaveRoundTrip(int phase = 0, bool background = false)
@@ -105,6 +142,13 @@ public static class MapValidation
             world.Sim.fastForward = true;
             accumField.SetValue(world, accumulated);
             for (int i = 0; i < phase; i++) advance.Invoke(world, null);
+            // Sauvegarder pendant une poussée, puis pendant les coulées, à mi-chemin entre deux pas.
+            int vent = world.Grid.CellIndex(0, 64, 64);
+            if (phase != 0)
+            {
+                world.Sim.TriggerVolcano(vent, 0.8f);
+                world.Sim.StepPlayerEruptions(background ? 8.25f : 2.25f);
+            }
             pausedField.SetValue(world, true);
             if (background)
             {
@@ -117,6 +161,13 @@ public static class MapValidation
             var step = type.GetMethod("StepOnce", instance);
             void ContinueSimulation()
             {
+                if (phase != 0)
+                {
+                    world.Sim.StepPlayerEruptions(0.05f);
+                    Check(world.Sim.TrackedVolcano(out var v, out _, out _) && v.cell == vent && v.rapid &&
+                        v.age == (background ? 24 : -37), "Eruption clock or tracked vent lost");
+                    world.Sim.StepPlayerEruptions(5f);
+                }
                 if (phase == 0) accumField.SetValue(world, (float)accumField.GetValue(world) + 1f);
                 while (!(bool)advance.Invoke(world, null)) { }
                 Check(world.Sim.tick == 1 && (int)phaseField.GetValue(world) == 0 &&
@@ -159,6 +210,8 @@ public static class MapValidation
             Check((int)phaseField.GetValue(world) == phase && (float)accumField.GetValue(world) == accumulated,
                 "Tick progress lost at phase " + phase);
             Check((bool)pausedField.GetValue(world) && world.timeScale == 300f && world.Sim.fastForward, "Pause or speed lost");
+            type.GetMethod("FocusOn", instance).Invoke(world, new object[] { vent });
+            Check((bool)pausedField.GetValue(world) && world.timeScale == 300f, "Focusing an event changed the clock");
             pausedField.SetValue(world, false);
             Check(world.Sim.DebugFactor(PlanetSim.DebugControl.Wind) == 1.25f, "Debug settings were not restored");
             if (phase == 0)
@@ -304,10 +357,11 @@ public static class MapValidation
         using (var stream = new MemoryStream())
         using (var writer = new BinaryWriter(stream))
         {
-            writer.Write(fields.Length - 1);
-            foreach (var field in fields)
+            var legacyFields = fields.Where(f => f.Name != "debugFactors" &&
+                f.Name != "trackedVolcano" && f.Name != "eruptionSteps").ToArray();
+            writer.Write(legacyFields.Length);
+            foreach (var field in legacyFields)
             {
-                if (field.Name == "debugFactors") continue;
                 writer.Write(field.Name);
                 writeValue.Invoke(null, new object[] { writer, field.FieldType, field.GetValue(world.Sim) });
             }

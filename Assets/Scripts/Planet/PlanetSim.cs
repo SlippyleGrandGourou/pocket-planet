@@ -157,7 +157,7 @@ namespace LivingPlanet
         public float moistScale = 80f;
         public float precipRate = 0.01f;
 
-        public struct Volcano { public int cell, left, total, age; public float power, env; }
+        public struct Volcano { public int cell, left, total, age; public float power, env; public bool rapid; }
         public List<Volcano> volcanoes = new List<Volcano>();
 
         public PlanetSim(PlanetGrid grid)
@@ -384,6 +384,7 @@ namespace LivingPlanet
             InitializeWater();
             tick = 0;
             volcanoes.Clear(); lavaFlows.Clear(); domeLift = null;
+            trackedVolcano = -1; eruptionSteps = 0f;
             UpdateWind();
         }
 

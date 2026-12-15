@@ -10,7 +10,7 @@ namespace LivingPlanet
             { "Terre", "Sable", "Gravier", "Argile", "Roche", "Charbon", "Fer", "Cuivre", "Étain", "Or", "Neige", "Eau douce", "Cendres", "Magma", "Lave", "Sel" };
         public static readonly string[] GasNames = { "Oxygène", "CO₂", "Méthane", "SO₂", "Vapeur d'eau" };
         public static readonly string[] DisasterNames =
-            { "Éruption", "Séisme", "Impact météoritique", "Incendie", "Tsunami", "Glissement de terrain", "Inondation" };
+            { "Éruption", "Séisme", "Impact météoritique", "Incendie", "Tsunami", "Glissement de terrain", "Inondation", "Montée de magma" };
 
         const int SolidSnow = 10, SolidWater = 11, SolidAsh = 12, SolidMagma = 13, SolidLava = 14;
         public const int ExternalSolid = 0, ExternalWater = 1, ExternalSalt = 2,
@@ -106,7 +106,8 @@ namespace LivingPlanet
             intensity = Mathf.Clamp01(intensity);
             switch (kind)
             {
-                case 0: StartVolcano(c, 0.15f + 0.85f * intensity); break;
+                case 0: TriggerVolcano(c, 0.15f + 0.85f * intensity); break;
+                case 7: TriggerVolcano(c, 0.15f + 0.85f * intensity, rapid: false); break;
                 case 1: Quake(c, 4f + 4f * intensity, rnd); break;
                 case 2: SpawnAsteroid(intensity < 0.15f ? AstBurn : (intensity < 0.4f ? AstAir : AstImpact), c, rnd, 0.1f + 3.4f * intensity * intensity); break;
                 case 3: StartFire(c, 0.6f + 2.4f * intensity); Log("Incendie déclenché (" + Where(c) + ")", c); break;

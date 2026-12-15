@@ -11,7 +11,7 @@ namespace LivingPlanet
     // Format versionné : seules les données de simulation connues sont lues, jamais des types provenant du fichier.
     static class PlanetSave
     {
-        const int Version = 24;
+        const int Version = 25;
         const int Magic = 0x4c505331;
         static readonly Dictionary<Type, FieldInfo[]> fieldCache = new Dictionary<Type, FieldInfo[]>();
         static readonly Type lavaFlow = typeof(PlanetSim).GetNestedType("LavaFlow", BindingFlags.NonPublic);
@@ -275,6 +275,17 @@ namespace LivingPlanet
 
         public static void ReadObject(BinaryReader reader, object value, int maxItems, string[] allowMissingFields = null, string[] ignoreFields = null)
         {
+            ReadFields(reader, value, maxItems, Version, allowMissingFields, ignoreFields);
+        }
+
+        static readonly string[] LegacyEruptionFields = { "rapid" };
+
+        internal static void ReadFields(BinaryReader reader, object value, int maxItems, int version,
+            string[] allowMissingFields = null, string[] ignoreFields = null)
+        {
+            // Les volcans et coulées des versions précédentes suivent tous le temps géologique.
+            if (version < 25 && (value is PlanetSim.Volcano || value.GetType() == lavaFlow))
+                allowMissingFields = LegacyEruptionFields;
             var fields = Fields(value.GetType());
             int count = reader.ReadInt32();
             int allowedMissing = allowMissingFields != null ? allowMissingFields.Length : 0;
@@ -289,7 +300,7 @@ namespace LivingPlanet
                 FieldInfo field;
                 if (!byName.TryGetValue(name, out field) || !seen.Add(name))
                     throw new InvalidDataException("Champ de sauvegarde inattendu : " + name);
-                object loaded = ReadValue(reader, field.FieldType, maxItems);
+                object loaded = ReadValue(reader, field.FieldType, maxItems, version);
                 // champ dont la forme a changé entre deux versions (ex. nombre de couches géologiques) : on consomme
                 // sa valeur pour avancer dans le flux, mais on garde celle déjà allouée par le constructeur (remise à zéro).
                 if (ignoreFields != null && Array.IndexOf(ignoreFields, name) >= 0) continue;
@@ -326,7 +337,7 @@ namespace LivingPlanet
             return n;
         }
 
-        static object ReadValue(BinaryReader r, Type type, int maxItems)
+        static object ReadValue(BinaryReader r, Type type, int maxItems, int version)
         {
             if (type == typeof(int)) return r.ReadInt32();
             if (type == typeof(float)) return r.ReadSingle();
@@ -348,7 +359,7 @@ namespace LivingPlanet
                     if (bytes.Length != byteCount) throw new EndOfStreamException();
                     Buffer.BlockCopy(bytes, 0, array, 0, byteCount);
                 }
-                else for (int i = 0; i < count; i++) array.SetValue(ReadValue(r, element, maxItems), i);
+                else for (int i = 0; i < count; i++) array.SetValue(ReadValue(r, element, maxItems, version), i);
                 return array;
             }
             if (type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>))
@@ -356,11 +367,11 @@ namespace LivingPlanet
                 int count = ReadCount(r, maxItems);
                 var list = (IList)Activator.CreateInstance(type);
                 Type element = type.GetGenericArguments()[0];
-                for (int i = 0; i < count; i++) list.Add(ReadValue(r, element, maxItems));
+                for (int i = 0; i < count; i++) list.Add(ReadValue(r, element, maxItems, version));
                 return list;
             }
             object instance = Activator.CreateInstance(type, true);
-            ReadObject(r, instance, maxItems);
+            ReadFields(r, instance, maxItems, version);
             return instance;
         }
 

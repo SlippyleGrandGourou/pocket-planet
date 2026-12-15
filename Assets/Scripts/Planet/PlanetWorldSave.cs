@@ -576,11 +576,13 @@ namespace LivingPlanet
                     if (version < 20) missingFields.AddRange(new[] { "tsunamiBase", "tsunamiMomentum", "tsunamiActive", "tsunamiAccum" });
                     if (version < 22) missingFields.Add("outD");
                     if (version < 23) missingFields.Add("debugFactors");
+                    if (version < 25) missingFields.AddRange(new[] { "trackedVolcano", "eruptionSteps" });
                     var ignoreFields = new List<string>();
                     // versions 5 et 6 ont déjà subductionLayers mais à l'ancienne taille (3 couches/cellule au lieu de 6) :
                     // on relit ces octets pour ne pas désynchroniser le flux, mais on garde le tableau neuf (remis à zéro).
                     if (version >= 5 && version < 7) ignoreFields.Add("subductionLayers");
-                    PlanetSave.ReadObject(r, Sim, maxItems, missingFields.ToArray(), ignoreFields.ToArray());
+                    PlanetSave.ReadFields(r, Sim, maxItems, version, missingFields.ToArray(), ignoreFields.ToArray());
+                    Sim.ValidateEruptionClock();
                     Sim.ValidateDebugFactors();
                     // Les anciens anneaux visuels n'ont pas d'état d'onde réutilisable ; l'eau est conservée.
                     if (version < 20) Sim.tsunamis.Clear();

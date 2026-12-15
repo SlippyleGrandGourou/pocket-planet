@@ -535,10 +535,84 @@ public static class TectonicValidation
 
     public static void RunVolcanoRegressions()
     {
+        PlayerEruptions();
         VolcanoDome();
         VolcanoFlankAndPyroclastic();
         VolcanicFootprint();
         Debug.Log("VOLCANO VALIDATION PASSED");
+    }
+
+    static void PlayerEruptions()
+    {
+        var grid = new PlanetGrid(32, 150f);
+        int vent = grid.CellIndex(0, 16, 16);
+        var rnd = new System.Random(42);
+        var step = typeof(PlanetSim).GetMethod("StepVolcanoes", Private);
+        foreach (bool shortcut in new[] { false, true })
+        {
+            var s = new PlanetSim(grid);
+            for (int c = 0; c < s.M; c++)
+            {
+                s.rock[c] = 10f;
+                s.mantleSolid[c] = 50f;
+            }
+            s.conv = new float[s.M];
+            s.conv[vent] = 1f;
+            s.MaterialIndices(out _, out _, out _, out double before);
+            if (shortcut) s.TriggerVolcano(vent);
+            else s.Disaster(0, vent, 0.5f, rnd);
+            Check(s.TrackedVolcano(out var v, out int pulse, out int pulses) && v.rapid &&
+                v.age == -60 && pulse == 1 && pulses >= 2 && v.env >= 0.03f && s.alerts.Count == 1,
+                "No immediate feedback for a player eruption");
+            float reservoir = s.magma[vent];
+            s.Disaster(0, vent, 1f, rnd);
+            Check(s.volcanoes.Count == 1 && s.alerts.Count == 2 && s.alerts[1].text.Contains("déjà actif") &&
+                s.magma[vent] == reservoir, "Duplicate eruption changed the reservoir or failed silently");
+            s.StepPlayerEruptions(0f);
+            step.Invoke(s, null);
+            Check(s.volcanoes[0].age == -60, "Pause or geology advanced a real-time dome");
+            float peak = 0f;
+            for (int i = 0; i < 59; i++)
+            {
+                if (i == 30) s.fastForward = true;
+                s.StepPlayerEruptions(0.1f);
+                peak = Mathf.Max(peak, s.magmaInflation[vent]);
+            }
+            Check(s.TrackedVolcano(out v, out pulse, out pulses) && pulse == pulses && v.age == -1 &&
+                peak > 1f && s.rock[vent] - s.magmaInflation[vent] > 10f, "Dome skipped its growth phases");
+            s.StepPlayerEruptions(0.1f);
+            Check(s.volcanoes[0].age == 1 && s.lava[vent] > 0f && Mathf.Abs(s.magmaInflation[vent]) < 0.001f &&
+                s.events.FindAll(e => e.text.Contains("dôme explose")).Count == 1, "Expected one blast at six seconds");
+            for (int i = 0; i < 400; i++) s.StepPlayerEruptions(0.1f);
+            Check(s.volcanoes.Count == 0 && !s.TrackedVolcano(out _, out _, out _), "Eruption never ended");
+            s.MaterialIndices(out _, out _, out _, out double after);
+            Debug.Log("PLAYER eruption shortcut=" + shortcut + " peak=" + peak + " material error=" + (after - before));
+            Check(Math.Abs(after - before) < 0.01, "Player eruption changed geological volume");
+        }
+
+        var slow = new PlanetSim(grid);
+        slow.magma[vent] = 1f;
+        slow.Disaster(7, vent, 0.5f, rnd);
+        Check(slow.TrackedVolcano(out var rise, out _, out _) && !rise.rapid, "Magma tool did not pin the site");
+        int other = grid.CellIndex(2, 16, 16);
+        slow.magma[other] = 1f;
+        slow.TriggerVolcano(other, 0.6f);
+        slow.StepPlayerEruptions(3f);
+        Check(slow.volcanoes[0].age == rise.age && slow.volcanoes[1].age == -30,
+            "The two eruptions did not run on separate clocks");
+        step.Invoke(slow, null);
+        Check(slow.volcanoes[0].age == rise.age + 1 && slow.volcanoes[1].age == -30,
+            "Geology advanced the wrong eruption");
+        slow.magma[other] = 0f;
+        slow.StepPlayerEruptions(0.1f);
+        Check(slow.volcanoes.Count == 1 && Mathf.Abs(slow.magmaInflation[other]) < 0.001f &&
+            slow.alerts.Exists(e => e.text.Contains("interrompue")), "Aborted eruption left a dome");
+
+        var empty = new PlanetSim(grid);
+        empty.mantleSolid[vent] = 0.01f;
+        empty.TriggerVolcano(vent);
+        Check(empty.volcanoes.Count == 0 && empty.alerts.Count == 1 && empty.mantleSolid[vent] == 0.01f,
+            "A rejected eruption consumed the remaining mantle");
     }
 
     static void VolcanoDome()

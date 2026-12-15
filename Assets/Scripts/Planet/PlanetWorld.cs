@@ -305,6 +305,7 @@ namespace LivingPlanet
 
             if (!paused && !pauseMenu)
             {
+                Sim.StepPlayerEruptions(Time.deltaTime);
                 if (Sim.StepTsunamis(Time.deltaTime)) view.MarkDirty();
                 Sim.UpdateAsteroids(Time.deltaTime, timeScale, autoAsteroids, rnd);
                 if (Sim.terrainDirty) { Sim.terrainDirty = false; view.MarkDirty(); }
@@ -438,7 +439,7 @@ namespace LivingPlanet
             if (kb.vKey.wasPressedThisFrame) view.ShowPlants = !view.ShowPlants;
             if (kb.rKey.wasPressedThisFrame && SavePlanet()) { RegenerateRandom(); return; }
 
-            if (kb.bKey.wasPressedThisFrame) { int c = Pick(); if (c >= 0) Sim.StartVolcano(c); }
+            if (kb.bKey.wasPressedThisFrame) { int c = Pick(); if (c >= 0) Sim.TriggerVolcano(c); }
             if (kb.fKey.wasPressedThisFrame) { int c = Pick(); if (c >= 0) Eco.Ignite(c); }
             if (kb.gKey.wasPressedThisFrame) { int c = Pick(); if (c >= 0) AddWater(c); }
             if (kb.kKey.wasPressedThisFrame) { int c = Pick(); if (c >= 0) Sim.ForceQuake(c, rnd); }
@@ -614,7 +615,6 @@ namespace LivingPlanet
         {
             if (c < 0) return;
             ExitFirstPerson();
-            timeScale = 1f; paused = false; pauseMenu = false;
             Vector3 dir = Grid.Dir[c];
             flyFromPos = camPos; flyFromRot = camRot;
             flyToPos = dir * (radius + Mathf.Max(0f, Sim.Ground(c)) + 240f);
@@ -752,6 +752,33 @@ namespace LivingPlanet
                 dialRect.Contains(p) || infoRect.Contains(p) || debugSettingsRect.Contains(p);
         }
 
+        string VolcanoStatus(PlanetSim.Volcano v, int pulse, int pulses)
+        {
+            string phase = v.age < 0 ? $"Poussée {pulse}/{pulses}" : "Éruption en cours";
+            if (paused) return phase + " · en pause";
+            if (v.age >= 0) return phase;
+            float speed = effSpeed > 0f ? Mathf.Min(timeScale, effSpeed) : timeScale;
+            float seconds = v.rapid ? -v.age / (float)PlanetSim.EruptionStepsPerSecond :
+                -v.age * (yearSeconds / PlanetSim.TicksPerYear) / Mathf.Max(0.01f, speed);
+            string delay = seconds >= 86400f ? (seconds / 86400f).ToString("0.#") + " j" :
+                seconds >= 3600f ? (seconds / 3600f).ToString("0.#") + " h" :
+                seconds >= 60f ? Mathf.CeilToInt(seconds / 60f) + " min" : Mathf.CeilToInt(seconds) + " s";
+            return phase + " · explosion estimée dans " + delay;
+        }
+
+        void DrawVolcanoMarker(int cell)
+        {
+            Vector3 dir = Grid.Dir[cell];
+            Vector3 pos = dir * (radius + Mathf.Max(Sim.SeaLevel, Sim.Ground(cell)));
+            if (Vector3.Dot(camPos - pos, dir) <= 0f) return;
+            Vector3 screen = cam.WorldToScreenPoint(pos);
+            if (screen.z <= 0f) return;
+            var marker = new Rect(screen.x / uiScale - 15f, UiH - screen.y / uiScale - 34f, 30f, 26f);
+            if (marker.Overlaps(toolRect) || marker.Overlaps(toolbarRect) || marker.Overlaps(mapPanelRect)) return;
+            FillRect(marker, new Color(0.32f, 0.08f, 0.02f, 0.9f));
+            GUI.Label(marker, "🌋", centerBoldStyle);
+        }
+
         void DrawEvents()
         {
             eventsRect = new Rect(0, 0, 0, 0);
@@ -760,6 +787,14 @@ namespace LivingPlanet
             float width = Mathf.Min(420f, Mathf.Max(150f, dialRect.xMin - 25f));
             float top = dialRect.xMin < 175f ? dialRect.yMax + 6f : 15f;
             float y = top;
+            if (Sim.TrackedVolcano(out var volcano, out int pulse, out int pulses))
+            {
+                DrawVolcanoMarker(volcano.cell);
+                string status = "🌋 " + VolcanoStatus(volcano, pulse, pulses);
+                float height = Mathf.Max(28f, evBtn.CalcHeight(new GUIContent(status), width));
+                if (GUI.Button(new Rect(15f, y, width, height), status, evBtn)) FocusOn(volcano.cell);
+                y += height + 4f;
+            }
             if (GUI.Button(new Rect(15f, y, width, 28f), showEvents ? "Événements récents ▲" : "Événements récents ▼", btn))
                 showEvents = !showEvents;
             y += 32f;
@@ -824,7 +859,8 @@ namespace LivingPlanet
         {
             if (text.IndexOf("séisme", System.StringComparison.OrdinalIgnoreCase) >= 0) return "◉";
             if (text.IndexOf("tsunami", System.StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("inondation", System.StringComparison.OrdinalIgnoreCase) >= 0) return "🌊";
-            if (text.IndexOf("éruption", System.StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("cratère", System.StringComparison.OrdinalIgnoreCase) >= 0) return "🌋";
+            if (text.IndexOf("éruption", System.StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("cratère", System.StringComparison.OrdinalIgnoreCase) >= 0 ||
+                text.IndexOf("magma", System.StringComparison.OrdinalIgnoreCase) >= 0 || text.IndexOf("volcan", System.StringComparison.OrdinalIgnoreCase) >= 0) return "🌋";
             if (text.IndexOf("éboulement", System.StringComparison.OrdinalIgnoreCase) >= 0) return "⛰";
             if (text.IndexOf("tempête", System.StringComparison.OrdinalIgnoreCase) >= 0) return "⛈";
             if (text.IndexOf("incendie", System.StringComparison.OrdinalIgnoreCase) >= 0) return "🔥";
@@ -1299,7 +1335,7 @@ namespace LivingPlanet
             {
                 string h = "<b>Contrôles</b>\nClic gauche glisser : déplacer la caméra sur la planète   Clic droit glisser : regarder   Molette : zoom   ZQSD/WASD : voler   Espace/E : monter   Ctrl/Q : descendre   Shift : x4\n" +
                     "[ ] ou - + : vitesse du temps   P : pause   Échap : menu   R : nouvelle planète\n" +
-                    "F1-F9, F11 : vues (normal, température, humidité, altitude, plaques, magma, matériaux, gaz, nappes, pression)   C : mode humain (Alt = libérer la souris, Espace = saut)   X : voir à travers les nuages   V : plantes   B : volcan   F : incendie   M/N/J : astéroïde (impact / explosion / météore)   G : déluge   K : séisme   T : tsunami   L : éboulement   H : aide   I : infos   ù : diagnostic cellule   F12 : réglages debug   F10 : masquer l'interface";
+                    "F1-F9, F11 : vues (normal, température, humidité, altitude, plaques, magma, matériaux, gaz, nappes, pression)   C : mode humain (Alt = libérer la souris, Espace = saut)   X : voir à travers les nuages   V : plantes   B : éruption rapide   F : incendie   M/N/J : astéroïde (impact / explosion / météore)   G : déluge   K : séisme   T : tsunami   L : éboulement   H : aide   I : infos   ù : diagnostic cellule   F12 : réglages debug   F10 : masquer l'interface";
                 GUI.Label(new Rect(15, UiH - 150, 1700, 90), h, style);
             }
             GUI.Label(new Rect(UiW / 2 - 6, UiH / 2 - 12, 20, 24), "+", style);

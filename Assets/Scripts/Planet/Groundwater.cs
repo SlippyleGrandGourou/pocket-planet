@@ -35,6 +35,16 @@ namespace LivingPlanet
 
         public float GwFill(int c) { return Mathf.Clamp01(gw[c] / GwCapacity(c)); }
 
+        float GwPorosity(int c)
+        {
+            return 0.15f + 0.5f * RockPerm[rockT[c]];
+        }
+
+        public float GwHead(int c)
+        {
+            return Ground(c) - Mathf.Max(0f, GwCapacity(c) - gw[c]) / GwPorosity(c);
+        }
+
         public void StepGroundwater()
         {
             var nbr = G.Nbr; var back = G.Back; var dist = G.Dist;
@@ -58,7 +68,7 @@ namespace LivingPlanet
                     if (temp[c] > 0f && water[c] > 0f && Salinity(c) <= DrinkableSalinity)
                     {
                         float room = Mathf.Clamp01(1f - v / cap);
-                        float inf = Mathf.Min(water[c] * 0.5f, perm * 0.03f * room);
+                        float inf = Mathf.Min(water[c] * 0.5f, perm * 0.03f * room * DebugFactor(DebugControl.Groundwater));
                         water[c] -= inf; v += inf;
                     }
                     // pertes par évapotranspiration (plantes, chaleur)
@@ -70,19 +80,31 @@ namespace LivingPlanet
                     v -= evapGround;
                     evap[c] += evapGround;
                     gw[c] = v;
+                }
+            });
+
+            Par.For(M, (s, e) =>
+            {
+                for (int c = s; c < e; c++)
+                {
+                    int b = c * 4;
+                    float g = Ground(c), v = gw[c];
+                    float head = GwHead(c), perm = Perm(c);
                     float total = 0f;
                     for (int k = 0; k < 4; k++)
                     {
                         int n = nbr[b + k];
                         float o = 0f;
-                        if (n >= 0 && v > 1e-5f)
+                        if (g > SeaLevel && n >= 0 && v > 1e-5f)
                         {
-                            float dz = g - rock[n] - sed[n];
-                            if (dz > 0f) o = Mathf.Min(dz / dist[b + k], 1f) * perm * 0.25f * v;
+                            float otherHead = Ground(n) <= SeaLevel ? Ground(n) + water[n] : GwHead(n);
+                            float conductivity = Mathf.Min(perm, Perm(n));
+                            float gradient = Mathf.Max(0f, head - otherHead) / Mathf.Max(dist[b + k], 1e-4f);
+                            o = Mathf.Min(gradient, 1f) * conductivity * 0.12f * v * DebugFactor(DebugControl.Groundwater);
                         }
                         outG[b + k] = o; total += o;
                     }
-                    float lim = v * 0.9f;
+                    float lim = v * 0.5f;
                     if (total > lim) { float sc = lim / total; for (int k = 0; k < 4; k++) outG[b + k] *= sc; }
                 }
             });
@@ -106,19 +128,15 @@ namespace LivingPlanet
                         continue;
                     }
                     float v = gw[c] - (outG[b] + outG[b + 1] + outG[b + 2] + outG[b + 3]);
-                    float drop = 0f;
                     for (int k = 0; k < 4; k++)
                     {
                         int n = nbr[b + k];
                         if (n < 0) continue;
                         v += outG[n * 4 + back[b + k]] * G.Area[n] / G.Area[c];
-                        float d = (g - rock[n] - sed[n]) / dist[b + k];
-                        if (d > drop) drop = d;
                     }
                     float cap = GwCapacity(c);
-                    // nappe saturée : la source déborde ; sur les versants la nappe affleure plus tôt
-                    float thr = drop > 0.5f ? 0.45f : 0.85f;
-                    float ex = Mathf.Max(0f, v - cap * thr) * (drop > 0.5f ? 0.04f : 0.12f);
+                    // L'eau qui dépasse la capacité affleure ; une nappe presque pleine alimente aussi les sources.
+                    float ex = Mathf.Max(0f, v - cap) + Mathf.Max(0f, Mathf.Min(v, cap) - cap * 0.9f) * 0.05f;
                     if (ex > 0f) { v -= ex; water[c] += ex; }
                     gwN[c] = v;
                     float fill = Mathf.Clamp01(v / cap);

@@ -5,7 +5,13 @@ using UnityEngine;
 namespace LivingPlanet
 {
     public struct QuakeEvent { public Vector3 dir; public float mag; }
-    public struct EventMsg { public float t; public string text; public int cell; }
+    public struct EventMsg
+    {
+        public float t;
+        public string text;
+        public int cell;
+        [NonSerialized] public int year, day;
+    }
 
     public sealed class Tsunami
     {
@@ -41,12 +47,17 @@ namespace LivingPlanet
         float[] tsunamiBase, tsunamiMomentum, tsunamiOut;
         byte[] tsunamiActive;
         float tsunamiAccum;
-        // Zone de l'onde, reconstruite depuis tsunamiActive après un chargement (non sauvegardée) : les cellules
-        // actives, puis à chaque sous-pas ces cellules et leurs voisines, seules à pouvoir changer d'eau.
-        int[] tsunamiCells, tsunamiTouched, tsunamiStamp;
-        int tsunamiCellCount, tsunamiTouchedCount, tsunamiStampId;
+        [NonSerialized] int[] tsunamiCells, tsunamiTouched, tsunamiStamp;
+        [NonSerialized] int tsunamiCellCount, tsunamiTouchedCount, tsunamiStampId;
+        [NonSerialized] int[] tsunamiFaceCells = new int[6];
+        [NonSerialized] float tsunamiFade, tsunamiSettleTimer;
+        // En accéléré, l'onde (simulée en temps réel) ne peut pas suivre le rythme des séismes : on ne la
+        // simule plus, l'évènement est seulement compté et annoncé.
+        [NonSerialized] public bool fastForward;
         public readonly List<QuakeEvent> newQuakes = new List<QuakeEvent>();
         public readonly List<EventMsg> events = new List<EventMsg>();
+        [NonSerialized] public readonly List<EventMsg> alerts = new List<EventMsg>();
+        public Func<float> eventDays;
         readonly List<Fissure> fissures = new List<Fissure>(8);
         public Action<int> onDisturb;
         public int quakeCount, slideCount, tsunamiCount;
@@ -57,10 +68,18 @@ namespace LivingPlanet
         // cardinaux), celle-ci permet de découper des zones rondes (cratères, ondes de choc...).
         readonly List<float> regionG = new List<float>(2048);
 
-        void Log(string s, int cell = -1)
+        void Log(string s, int cell = -1, bool important = false)
         {
-            events.Add(new EventMsg { t = Time.realtimeSinceStartup, text = s, cell = cell });
-            if (events.Count > 10) events.RemoveAt(0);
+            float days = eventDays != null ? eventDays() : tick * (PlanetWorld.DaysPerYear / TicksPerYear);
+            PlanetWorld.DateFromDays(days, out int year, out int day);
+            var message = new EventMsg { t = Time.realtimeSinceStartup, text = s, cell = cell, year = year, day = day };
+            events.Add(message);
+            if (events.Count > 100) events.RemoveAt(0);
+            if (important)
+            {
+                alerts.Add(message);
+                if (alerts.Count > 4) alerts.RemoveAt(0);
+            }
         }
 
         string Where(int c)
@@ -109,8 +128,10 @@ namespace LivingPlanet
         public void StepHazards(System.Random rnd)
         {
             quakeBoost *= 0.97f;
-            if (tectonics && plate != null && rnd.NextDouble() < 0.4) TryQuake(rnd);
-            if (rnd.NextDouble() < 0.2) TryLandslide(rnd);
+            float frequency = DebugFactor(DebugControl.Hazards);
+            if (tectonics && plate != null && rnd.NextDouble() < Math.Min(1d, 0.4 * frequency)) TryQuake(rnd);
+            if (rnd.NextDouble() < Math.Min(1d, 0.2 * frequency)) TryLandslide(rnd);
+            if (rnd.NextDouble() < Math.Min(1d, (0.06 + 0.3 * quakeBoost) * frequency)) TrySectorCollapse(rnd);
             if (fissures.Count > 0) StepFissures();
         }
 
@@ -204,14 +225,103 @@ namespace LivingPlanet
             }
         }
 
+        // Effondrement de secteur : un morceau de flanc se détache de la crête (cicatrice nette) et s'écroule en
+        // contrebas où il forme un cône de débris bosselé. La matière retirée est intégralement redéposée.
+        void TrySectorCollapse(System.Random rnd)
+        {
+            int best = -1; float bestSlope = 0.6f - 0.3f * quakeBoost;
+            for (int i = 0; i < 40; i++)
+            {
+                int c = rnd.Next(M);
+                if (Ground(c) < SeaLevel + 25f) continue;
+                float s = Slope(c);
+                if (s > bestSlope) { bestSlope = s; best = c; }
+            }
+            if (best >= 0) SectorCollapse(best, rnd);
+        }
+
+        public bool SectorCollapse(int c, System.Random rnd)
+        {
+            int radius = 2 + rnd.Next(2);
+            Region(c, radius + 6);
+            float top = Ground(c);
+            float cut = top - (6f + 12f * (float)rnd.NextDouble());
+            // Au moins ~8 cellules doivent être entamées pour que ce soit un vrai pan et pas une pointe.
+            var heights = new List<float>();
+            for (int i = 0; i < regionA.Count; i++) if (regionD[i] <= radius) heights.Add(Ground(regionA[i]));
+            heights.Sort();
+            float kth = heights[Mathf.Max(0, heights.Count - 8)] - 0.5f;
+            cut = Mathf.Max(Mathf.Min(cut, kth), top - 30f);
+            var src = new List<int>(); var dst = new List<int>(); var weight = new List<float>();
+            float volume = 0f, srcMean = 0f;
+            for (int i = 0; i < regionA.Count; i++)
+            {
+                int n = regionA[i];
+                float g = Ground(n);
+                if (regionD[i] <= radius && g > cut)
+                {
+                    float take = (g - cut) * 0.8f;
+                    if (n == c) take *= 1.2f;
+                    float fromSed = Mathf.Min(take, sed[n]);
+                    sed[n] -= fromSed; rock[n] -= take - fromSed;
+                    volume += take * G.Area[n]; srcMean += g;
+                    src.Add(n);
+                    scar[n] = 1f;
+                    if (onDisturb != null) onDisturb(n);
+                }
+            }
+            if (src.Count < 3 || volume < 5f) { return false; }
+            srcMean = cut;
+            float total = 0f;
+            for (int i = 0; i < regionA.Count; i++)
+            {
+                int n = regionA[i];
+                if (regionD[i] <= radius || regionD[i] < 1) continue;
+                float drop = srcMean - 4f - Ground(n);
+                if (drop <= 0f || Ground(n) < SeaLevel - 15f) continue;
+                // Bosses et creux aléatoires : le dépôt n'est pas un talus lisse.
+                float w = drop * (0.2f + 1.6f * (float)rnd.NextDouble());
+                dst.Add(n); weight.Add(w); total += w * G.Area[n];
+            }
+            if (dst.Count == 0) { Redeposit(src, volume); return true; }
+            float placed = 0f;
+            for (int i = 0; i < dst.Count; i++)
+            {
+                int n = dst[i];
+                float add = Mathf.Min(volume * weight[i] / total, (srcMean - 4f - Ground(n)) * 1.2f * G.Area[n]) / G.Area[n];
+                sed[n] += add; placed += add * G.Area[n];
+                scar[n] = Mathf.Max(scar[n], 0.8f);
+                if (onDisturb != null) onDisturb(n);
+            }
+            Redeposit(src, volume - placed);
+            slideCount++;
+            Log("Effondrement d'un pan de montagne près de " + Where(c), c);
+            return true;
+        }
+
+        // Replace le reliquat (plafond de dépôt atteint) sur les cellules d'origine, pour conserver la matière.
+        void Redeposit(List<int> cells, float volume)
+        {
+            if (volume <= 0f || cells.Count == 0) return;
+            float area = 0f;
+            for (int i = 0; i < cells.Count; i++) area += G.Area[cells[i]];
+            for (int i = 0; i < cells.Count; i++) sed[cells[i]] += volume / area;
+        }
+
         // ------------------------------------------------------------ éboulements
         void TryLandslide(System.Random rnd)
         {
             int c = rnd.Next(M);
             float g = Ground(c);
             if (g < 4f) return;
-            float thr = 0.85f - 0.3f * moist[c] - 0.5f * quakeBoost - (snow[c] > 3f && temp[c] > 0f ? 0.12f : 0f);
-            if (Slope(c) < thr || rnd.NextDouble() > 0.3) return;
+            int b = c * 4;
+            float soilResistance = mix[b] * 0.85f + mix[b + 1] * 0.5f + mix[b + 2] * 0.72f + mix[b + 3] * 1.05f;
+            float rockResistance = 1.4f + 0.6f * hard[c];
+            float soilShare = Mathf.Clamp01(sed[c] / 0.6f);
+            float threshold = Mathf.Lerp(rockResistance, soilResistance, soilShare);
+            threshold -= 0.3f * moist[c] + 0.5f * quakeBoost + (snow[c] > 3f && temp[c] > 0f ? 0.12f : 0f);
+            float excessSlope = Slope(c) - threshold;
+            if (excessSlope <= 0f || rnd.NextDouble() > Mathf.Clamp01(excessSlope * 1.5f)) return;
             Landslide(c, 1.5f + (float)rnd.NextDouble() * 4f);
         }
 
@@ -447,11 +557,13 @@ namespace LivingPlanet
             // Seuil abaissé (6.6 -> 6.0) : les gros séismes sous-marins restent rares, mais pas au point de ne
             // quasiment jamais franchir l'ancien seuil - les tsunamis doivent redevenir un évènement que l'on
             // croise de temps en temps, pas une quasi-curiosité.
+            bool tsunami = false;
             if (sea && mag >= 6f)
             {
-                if (SpawnTsunami(c, Mathf.Min(9f, (mag - 5.3f) * 3f))) msg += " - ALERTE TSUNAMI";
+                tsunami = SpawnTsunami(c, Mathf.Min(9f, (mag - 5.3f) * 3f));
+                if (tsunami) msg += " - ALERTE TSUNAMI";
             }
-            if (mag >= 5f) Log(msg, c);
+            Log(msg, c, mag >= 6.5f || tsunami);
         }
 
         public void ForceQuake(int c, System.Random rnd)
@@ -462,8 +574,15 @@ namespace LivingPlanet
         // ------------------------------------------------------------ tsunamis
         public bool SpawnTsunami(int c, float amp)
         {
-            if (tsunamis.Count >= 3) { Log("Tsunami impossible : trois tsunamis sont déjà actifs.", c); return false; }
-            if (amp <= 0f) { Log("Tsunami impossible : amplitude insuffisante.", c); return false; }
+            amp *= DebugFactor(DebugControl.TsunamiAmplitude);
+            if (fastForward)
+            {
+                if (amp <= 0f) return false;
+                tsunamiCount++;
+                return true;
+            }
+            if (tsunamis.Count >= 3) { Log("Tsunami impossible : trois tsunamis sont déjà actifs.", c, true); return false; }
+            if (amp <= 0f) { Log("Tsunami impossible : amplitude insuffisante.", c, true); return false; }
             int radius = Mathf.Max(3, Mathf.RoundToInt(G.N * 0.025f));
             Region(c, radius * 2 + 2);
             int source = -1;
@@ -479,7 +598,7 @@ namespace LivingPlanet
             }
             if (source < 0)
             {
-                Log("Tsunami impossible : aucune mer proche.", c);
+                Log("Tsunami impossible : aucune mer proche.", c, true);
                 return false;
             }
             Region(source, radius * 2 + 2, true);
@@ -497,20 +616,10 @@ namespace LivingPlanet
             }
             if (needed <= 0d || available <= 0d)
             {
-                Log("Tsunami impossible : volume d'eau insuffisant.", c);
+                Log("Tsunami impossible : volume d'eau insuffisant.", c, true);
                 return false;
             }
-            TrackTsunamiCells();
-            if (tsunamis.Count == 0)
-            {
-                for (int cell = 0; cell < M; cell++)
-                    tsunamiBase[cell] = IsOcean(cell) ? Ground(cell) + water[cell] : SeaLevel;
-                Array.Clear(tsunamiMomentum, 0, tsunamiMomentum.Length);
-                Array.Clear(tsunamiOut, 0, tsunamiOut.Length);
-                Array.Clear(tsunamiActive, 0, tsunamiActive.Length);
-                tsunamiCellCount = 0;
-                tsunamiAccum = 0f;
-            }
+            BeginTsunami();
             float fraction = (float)(Math.Min(needed, available) / available);
             double salt = 0d, sediment = 0d, volume = 0d;
             for (int i = 0; i < regionA.Count; i++)
@@ -544,70 +653,177 @@ namespace LivingPlanet
             return true;
         }
 
+        void BeginTsunami()
+        {
+            TrackTsunamiCells();
+            if (tsunamis.Count != 0) return;
+            for (int cell = 0; cell < M; cell++)
+                tsunamiBase[cell] = IsOcean(cell) ? Ground(cell) + water[cell] : SeaLevel;
+            Array.Clear(tsunamiMomentum, 0, tsunamiMomentum.Length);
+            Array.Clear(tsunamiOut, 0, tsunamiOut.Length);
+            Array.Clear(tsunamiActive, 0, tsunamiActive.Length);
+            Array.Clear(tsunamiFaceCells, 0, 6);
+            tsunamiCellCount = 0;
+            tsunamiAccum = 0f;
+            tsunamiFade = 0f;
+        }
+
+        // Faces de la vue qui contiennent encore une onde (ou son fondu) : seules celles-ci sont rafraîchies.
+        public bool TsunamiTouchesFace(int face) => tsunamiFaceCells[face] > 0 && (tsunamis.Count > 0 || tsunamiFade > 0f);
+        public bool TsunamiVisible => tsunamis.Count > 0 || tsunamiFade > 0f;
+
+        bool SpawnImpactTsunami(int c, float amp, List<int> cells, List<float> surfaces)
+        {
+            if (fastForward)
+            {
+                if (cells.Count == 0) return false;
+                tsunamiCount++;
+                return true;
+            }
+            if (tsunamis.Count >= 3)
+            {
+                Log("Tsunami impossible : trois tsunamis sont déjà actifs.", c, true);
+                return false;
+            }
+            if (cells.Count == 0)
+            {
+                Log("Tsunami impossible : aucune mer proche.", c, true);
+                return false;
+            }
+            bool first = tsunamis.Count == 0;
+            BeginTsunami();
+            for (int i = 0; i < cells.Count; i++)
+            {
+                int cell = cells[i];
+                if (first) tsunamiBase[cell] = surfaces[i];
+                JoinTsunami(cell);
+            }
+            tsunamis.Add(new Tsunami { epi = G.Dir[c], amp0 = amp, ang = 0f });
+            tsunamiCount++;
+            return true;
+        }
+
         public void ForceTsunami(int c, bool announce = true)
         {
-            if (SpawnTsunami(c, 7f) && announce) Log("Tsunami déclenché (" + Where(c) + ")", c);
+            if (SpawnTsunami(c, 7f) && announce) Log("Tsunami déclenché (" + Where(c) + ")", c, true);
         }
 
         public bool StepTsunamis(float dt)
         {
-            if (tsunamis.Count == 0 || dt <= 0f) return false;
-            TrackTsunamiCells();
-            tsunamiAccum += dt;
-            // L'onde avance d'une demi-cellule par sous-pas : sa vitesse est la même sur le terrain quelle que
-            // soit la résolution de la planète, et le calcul reste stable.
-            float step = 0.5f * G.CellSize / TsunamiSpeed;
-            int steps = 0;
-            while (tsunamiAccum >= step && steps++ < 4)
+            if (dt <= 0f) return false;
+            if (fastForward && tsunamis.Count > 0)
             {
+                // Passage en accéléré : l'onde en cours est abandonnée, l'hydrologie résorbera ce qu'il reste.
+                TrackTsunamiCells();
+                for (int i = 0; i < tsunamiCellCount; i++) tsunamiActive[tsunamiCells[i]] = 0;
+                Array.Clear(tsunamiMomentum, 0, tsunamiMomentum.Length);
+                Array.Clear(tsunamiFaceCells, 0, 6);
+                tsunamiCellCount = 0;
+                tsunamis.Clear();
+                tsunamiFade = 0f;
+                return true;
+            }
+            if (tsunamis.Count == 0)
+            {
+                if (tsunamiFade <= 0f) return false;
+                tsunamiFade = Mathf.Max(0f, tsunamiFade - dt);
+                return true;
+            }
+            TrackTsunamiCells();
+            tsunamiAccum += dt * DebugFactor(DebugControl.TsunamiSpeed);
+            // Une image lente ne doit pas déclencher un rattrapage coûteux qui la ralentirait encore : le
+            // cumul est borné et les sous-pas s'arrêtent dès que leur budget de temps est consommé.
+            tsunamiAccum = Mathf.Min(tsunamiAccum, 0.5f);
+            // Vitesse en cellules par seconde. Limiter le trajet à un peu plus d'une demi-cellule
+            // par sous-pas pour garder le calcul stable sur les grilles fines.
+            float speed = TsunamiSpeed / G.CellSize;
+            float step = Mathf.Min(0.1f, 0.55f / speed);
+            int steps = 0;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            while (tsunamiAccum >= step && steps++ < 8)
+            {
+                if (steps > 1 && clock.Elapsed.TotalMilliseconds > TsunamiFrameBudgetMs) break;
                 bool calming = true;
                 for (int i = 0; i < tsunamis.Count; i++) calming &= tsunamis[i].ang >= TsunamiLife;
-                StepTsunamiWater(step, calming ? TsunamiCalmInertia : TsunamiInertia);
+                StepTsunamiWater(step, speed, calming ? TsunamiCalmInertia : TsunamiInertia);
                 tsunamiAccum -= step;
+                bool settled = false;
+                if (calming)
+                {
+                    tsunamiSettleTimer += step;
+                    if (tsunamiSettleTimer >= 1f)
+                    {
+                        tsunamiSettleTimer = 0f;
+                        settled = TsunamiResidual() < TsunamiSettledHead;
+                    }
+                }
                 for (int i = tsunamis.Count - 1; i >= 0; i--)
                 {
                     tsunamis[i].ang += step;
-                    if (tsunamis[i].ang >= TsunamiLife + TsunamiCalm) tsunamis.RemoveAt(i);
+                    if (tsunamis[i].ang >= TsunamiLife + TsunamiCalm && (settled || tsunamis[i].ang >= TsunamiLife + TsunamiMaxCalm))
+                        tsunamis.RemoveAt(i);
                 }
-                if (tsunamis.Count == 0) break;
+                if (tsunamis.Count == 0) { tsunamiFade = TsunamiFadeTime; break; }
             }
             return steps > 0;
         }
 
         public Vector3 TsunamiFlow(int c)
         {
-            if (tsunamis.Count == 0 || tsunamiActive[c] == 0) return Vector3.zero;
+            if (!TsunamiVisible || tsunamiActive[c] == 0) return Vector3.zero;
             Vector3 flow = Vector3.zero;
             for (int k = 0; k < 4; k++) flow += G.Tan[c * 4 + k] * tsunamiMomentum[c * 4 + k];
-            return flow * 0.5f;
+            return flow * (0.5f * TsunamiFadeScale);
         }
 
         public float TsunamiElevation(int c)
         {
-            return tsunamis.Count > 0 && tsunamiActive[c] != 0
-                ? Ground(c) + water[c] - tsunamiBase[c] : 0f;
+            return TsunamiVisible && tsunamiActive[c] != 0
+                ? (Ground(c) + water[c] - tsunamiBase[c]) * TsunamiFadeScale : 0f;
         }
 
-        const float TsunamiSpeed = 75f;         // vitesse de l'onde sur le terrain, en unités par seconde
-        const float TsunamiLife = 30f;          // durée de propagation, en secondes
-        const float TsunamiCalm = 6f;           // puis durée d'apaisement, où la mer se remet à plat
-        const float TsunamiInertia = 0.99f;     // part de l'élan gardée à chaque sous-pas pendant la propagation
-        const float TsunamiCalmInertia = 0.5f;  // et pendant l'apaisement : l'eau ne fait plus que s'étaler
-        const float TsunamiJoinHeight = 0.05f;  // écart de surface à partir duquel une cellule de mer rejoint l'onde
-        const float TsunamiScourDepth = 8f;     // profondeur au-delà de laquelle l'onde ne touche plus le fond
+        // Le rendu s'éteint en douceur à la fin de l'onde au lieu de se figer puis disparaître d'un coup.
+        float TsunamiFadeScale => tsunamis.Count > 0 ? 1f : Mathf.Clamp01(tsunamiFade / TsunamiFadeTime);
+
+        // Plus forte pente d'eau résiduelle entre une cellule active et sa voisine.
+        float TsunamiResidual()
+        {
+            float worst = 0f;
+            for (int i = 0; i < tsunamiCellCount; i++)
+            {
+                int c = tsunamiCells[i];
+                if (water[c] <= 0.001f) continue;
+                float head = Ground(c) + water[c] - tsunamiBase[c];
+                for (int k = 0; k < 4; k++)
+                {
+                    int n = G.Nbr[c * 4 + k];
+                    if (n < 0) continue;
+                    worst = Mathf.Max(worst, head - (Ground(n) + water[n] - tsunamiBase[n]));
+                }
+            }
+            return worst;
+        }
+
+        const float TsunamiSpeed = 75f; // unités de terrain par seconde
+        const float TsunamiLife = 30f, TsunamiCalm = 6f, TsunamiMaxCalm = 40f, TsunamiFadeTime = 4f;
+        const float TsunamiSettledHead = 0.05f, TsunamiFrameBudgetMs = 6f;
+        const float TsunamiInertia = 0.99f, TsunamiCalmInertia = 0.5f;
+        const float TsunamiJoinHeight = 0.01f, TsunamiScourDepth = 8f;
 
         // Débit minimal (épaisseur par sous-pas) reçu d'une voisine active pour qu'une cellule terrestre rejoigne
         // l'onde : au-dessus du ruissellement d'une simple pellicule de pluie, très en dessous d'une vraie vague.
         const float TsunamiReachFlow = 0.005f;
 
-        // Prépare le suivi de la zone de l'onde ; après un chargement, la retrouve dans tsunamiActive.
         void TrackTsunamiCells()
         {
             if (tsunamiCells != null) return;
             tsunamiCells = new int[M]; tsunamiTouched = new int[M]; tsunamiStamp = new int[M];
             tsunamiOut = new float[M * 4];
             tsunamiCellCount = 0;
-            for (int c = 0; c < M; c++) if (tsunamiActive[c] != 0) tsunamiCells[tsunamiCellCount++] = c;
+            Array.Clear(tsunamiFaceCells, 0, 6);
+            int perFace = G.N * G.N;
+            for (int c = 0; c < M; c++)
+                if (tsunamiActive[c] != 0) { tsunamiCells[tsunamiCellCount++] = c; tsunamiFaceCells[c / perFace]++; }
         }
 
         void JoinTsunami(int c)
@@ -615,15 +831,16 @@ namespace LivingPlanet
             if (tsunamiActive[c] != 0) return;
             tsunamiActive[c] = 1;
             tsunamiCells[tsunamiCellCount++] = c;
+            tsunamiFaceCells[c / (G.N * G.N)]++;
         }
 
-        void StepTsunamiWater(float dt, float inertia)
+        void StepTsunamiWater(float dt, float speed, float inertia)
         {
-            // L'onde n'active que les cellules qu'elle atteint, sans perturber les lacs et rivières éloignés,
-            // et le calcul ne parcourt que ces cellules et leurs voisines, pas toute la planète.
+            // L'onde n'active que les cellules qu'elle atteint, sans perturber les lacs et rivières éloignés.
             // En mer, elle se propage par son écart à la surface de référence ou par son inertie. Dès qu'une
             // terre est en jeu, cet écart n'a plus de sens (sa référence est le niveau de la mer, donc il vaut
             // l'altitude et serait toujours "non nul") : seule l'eau réellement poussée vers la cellule compte.
+            float pressure = speed * speed * dt;
             int reached = tsunamiCellCount;
             for (int i = 0; i < reached; i++)
             {
@@ -637,11 +854,16 @@ namespace LivingPlanet
                     if (IsOcean(c) && IsOcean(n))
                     {
                         float head = Ground(n) + water[n] - tsunamiBase[n];
-                        joins = Mathf.Abs(head) > TsunamiJoinHeight || Mathf.Abs(tsunamiMomentum[toward]) * dt > TsunamiReachFlow;
+                        joins = Mathf.Abs(head) > TsunamiJoinHeight || Mathf.Abs(tsunamiMomentum[toward]) > 0.01f;
                     }
-                    // Débit du pas précédent, relu depuis l'inertie (sauvegardée) plutôt que depuis
-                    // tsunamiOut (non sauvegardé) : le résultat reste identique après un rechargement.
-                    else joins = tsunamiMomentum[toward] * dt > TsunamiReachFlow;
+                    else
+                    {
+                        // Une cellule qui a reçu de l'eau sans l'avoir assez pour rejoindre l'onde la garderait
+                        // piégée en colline : tant qu'elle reste plus haute que sa voisine active, on l'y associe.
+                        joins = tsunamiMomentum[toward] * dt > TsunamiReachFlow ||
+                            (water[c] > 0.02f && (tsunamiMomentum[toward] > 0f ||
+                                Ground(c) + water[c] > Ground(n) + water[n] + 0.05f));
+                    }
                     if (joins) JoinTsunami(c);
                 }
             }
@@ -660,9 +882,7 @@ namespace LivingPlanet
                         float other = Ground(n) + water[n] - tsunamiBase[n];
                         // Pression et inertie sur chaque arête ; la surface de référence retire les pentes
                         // préexistantes de l'océan sans supprimer les crêtes et creux créés par l'onde.
-                        // Un quart de l'écart de surface par sous-pas : c'est ce qui fait avancer l'onde d'une
-                        // demi-cellule à chaque fois.
-                        float v = tsunamiMomentum[edge] * inertia + (head - other) * 0.25f / dt;
+                        float v = tsunamiMomentum[edge] * inertia + (head - other) * pressure;
                         if (water[c] <= 0.001f && v > 0f) v = 0f;
                         if (water[n] <= 0.001f && v < 0f) v = 0f;
                         if (water[n] <= 0.001f && head <= other && v > 0f) v = 0f;
@@ -678,7 +898,11 @@ namespace LivingPlanet
                     }
                 }
             });
-            // Seules les cellules actives cèdent de l'eau : elles et leurs voisines sont les seules à changer.
+            if (tsunamiStampId == int.MaxValue)
+            {
+                Array.Clear(tsunamiStamp, 0, tsunamiStamp.Length);
+                tsunamiStampId = 0;
+            }
             tsunamiStampId++;
             tsunamiTouchedCount = 0;
             for (int i = 0; i < tsunamiCellCount; i++)
@@ -742,7 +966,6 @@ namespace LivingPlanet
 
         float ErodeTsunamiBed(int c, float movingWater, float dt)
         {
-            // Au large, l'onde passe loin au-dessus du fond : elle ne l'arrache que là où l'eau est peu profonde.
             float shallow = Mathf.Clamp01(1f - water[c] / TsunamiScourDepth);
             if (movingWater <= 0.0001f || shallow <= 0f) return 0f;
             float want = Mathf.Min(maxErode * dt, movingWater * 0.08f * erosionScale) * shallow;

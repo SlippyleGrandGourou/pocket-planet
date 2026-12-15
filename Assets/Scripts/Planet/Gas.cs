@@ -57,7 +57,7 @@ namespace LivingPlanet
                         if (n < 0) continue;
                         Vector3 toC = (dir[c] - dir[n]);
                         float sp = Vector3.Dot(wind[n], toC) / Mathf.Max(1e-5f, toC.magnitude);
-                        float f = Mathf.Clamp(sp * 0.12f, 0f, 0.2f) + 0.02f;
+                        float f = Mathf.Min(0.25f, (Mathf.Clamp(sp * 0.12f, 0f, 0.2f) + 0.02f) * DebugFactor(DebugControl.GasMixing));
                         da += (o2[n] - a) * f; db += (co2[n] - bb) * f; dm += (ch4[n] - m) * f; ds += (so2[n] - so) * f;
                     }
                     a += da; bb += db; m += dm; so += ds;

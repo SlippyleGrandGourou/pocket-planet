@@ -11,7 +11,7 @@ namespace LivingPlanet
     // Format versionné : seules les données de simulation connues sont lues, jamais des types provenant du fichier.
     static class PlanetSave
     {
-        const int Version = 21;
+        const int Version = 23;
         const int Magic = 0x4c505331;
         static readonly Dictionary<Type, FieldInfo[]> fieldCache = new Dictionary<Type, FieldInfo[]>();
         static readonly Type lavaFlow = typeof(PlanetSim).GetNestedType("LavaFlow", BindingFlags.NonPublic);
@@ -120,6 +120,7 @@ namespace LivingPlanet
             var result = new List<FieldInfo>();
             foreach (var f in type.GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic))
             {
+                if (f.IsNotSerialized) continue;
                 if (type == typeof(PlanetSim) && f.Name == "aeolian") continue;
                 // Fissures magmatiques transitoires (voir Hazards.cs/Fissure) : effet d'ambiance qui s'éteint en
                 // quelques centaines de pas, pas besoin de persister à la sauvegarde (même traitement qu'aeolian).
@@ -127,9 +128,9 @@ namespace LivingPlanet
                 // Couches visuelles d'érosion (voir ColorCell ViewMode 10/11) : simple moyenne mobile diagnostique
                 // reconstruite en quelques dizaines de pas, pas besoin d'être persistée (même traitement qu'aeolian).
                 if (type == typeof(PlanetSim) && (f.Name == "waterErode" || f.Name == "windErode")) continue;
-                if (type == typeof(PlanetSim) && (f.Name == "tsunamiOut" || f.Name == "tsunamiCells" ||
-                    f.Name == "tsunamiTouched" || f.Name == "tsunamiStamp" || f.Name == "tsunamiCellCount" ||
-                    f.Name == "tsunamiTouchedCount" || f.Name == "tsunamiStampId")) continue;
+                if (type == typeof(PlanetSim) && (f.Name == "tsunamiOut" || f.Name == "tsunamiActiveN")) continue;
+                if (type == typeof(PlanetSim) && (f.Name == "foldBandpass" || f.Name == "foldBlurA" || f.Name == "foldBlurB" || f.Name == "crestShape" ||
+                    f.Name == "foldSeed" || f.Name == "foldZone" || f.Name == "foldZoneN" || f.Name == "foldPeak" || f.Name == "foldPeakN")) continue;
                 if (type == typeof(WaterState) && (f.Name == "nextSalt" || f.Name == "outSalt" || f.Name == "airOutScale")) continue;
                 if (DataType(f.FieldType))
                 {

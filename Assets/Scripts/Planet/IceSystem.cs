@@ -57,14 +57,14 @@ namespace LivingPlanet
                         float ice = seaIce[c];
                         if (t < SeaIceFreeze)
                         {
-                            float freeze = Mathf.Min(SeaIceCap - ice, (SeaIceFreeze - t) * 0.02f);
+                            float freeze = Mathf.Min(SeaIceCap - ice, (SeaIceFreeze - t) * 0.02f * DebugFactor(DebugControl.Ice));
                             float frozenWater = Mathf.Min(freeze * 0.2f, water[c]);
                             water[c] -= frozenWater;
                             ice += frozenWater / 0.2f;
                         }
                         else if (t > SeaIceMeltT)
                         {
-                            float melt = Mathf.Min(ice, (t - SeaIceMeltT) * 0.05f);
+                            float melt = Mathf.Min(ice, (t - SeaIceMeltT) * 0.05f * DebugFactor(DebugControl.Ice));
                             if (melt > 0f)
                             {
                                 ice -= melt;
@@ -85,13 +85,13 @@ namespace LivingPlanet
                         float gl = glacier[c];
                         if (g - SeaLevel > GlacierAltitude && snow[c] > 20f && t < -1f)
                         {
-                            float compact = Mathf.Min(Mathf.Min(snow[c] - 20f, 0.02f), Mathf.Max(0f, GlacierCap - gl));
+                            float compact = Mathf.Min(Mathf.Min(snow[c] - 20f, 0.02f * DebugFactor(DebugControl.Ice)), Mathf.Max(0f, GlacierCap - gl));
                             snow[c] -= compact;
                             gl += compact;
                         }
                         if (gl > 0f && t > 1f)
                         {
-                            float melt = Mathf.Min(gl, (t - 1f) * 0.01f);
+                            float melt = Mathf.Min(gl, (t - 1f) * 0.01f * DebugFactor(DebugControl.Ice));
                             gl -= melt;
                             water[c] += melt;
                         }

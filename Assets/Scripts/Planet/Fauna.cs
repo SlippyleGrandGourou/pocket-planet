@@ -303,7 +303,8 @@ namespace LivingPlanet
         {
             if (dt <= 0f) return;
             fieldAcc += days;
-            if (fieldAcc >= 0.1f) { F.Step(fieldAcc); fieldAcc = 0f; }
+            if (fieldAcc >= 0.1f) { F.Step(fieldAcc * S.DebugFactor(PlanetSim.DebugControl.Resources)); fieldAcc = 0f; }
+            days *= S.DebugFactor(PlanetSim.DebugControl.AnimalLife);
             for (int sp = 0; sp < Count; sp++)
             {
                 var p = pops[sp];
@@ -351,7 +352,7 @@ namespace LivingPlanet
             an.think -= dt;
             if (an.boost > 0f) an.boost -= dt;
 
-            float step = Speed[sp] * (an.boost > 0f ? 1.6f : 1f) * dt / R;
+            float step = Speed[sp] * S.DebugFactor(PlanetSim.DebugControl.AnimalSpeed) * (an.boost > 0f ? 1.6f : 1f) * dt / R;
             Vector3 nd = (an.dir + an.head * step).normalized;
             int nc = G.CellFromDir(nd);
             if (IsFlyer(sp) || Valid(sp, nc))

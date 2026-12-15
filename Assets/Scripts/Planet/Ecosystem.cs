@@ -300,6 +300,7 @@ namespace LivingPlanet
         // dt in simulated years
         public void Step(float dt)
         {
+            dt *= S.DebugFactor(PlanetSim.DebugControl.Vegetation);
             StepGrass(dt);
             StepPlants(dt);
             Colonize(dt);

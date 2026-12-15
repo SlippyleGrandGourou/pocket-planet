@@ -60,6 +60,7 @@ public static class MapValidation
             world.Sim = new PlanetSim(world.Grid);
             world.Sim.ApplyAge(world.ageGyr);
             world.Sim.Generate(123);
+            world.Sim.debugFactors[(int)PlanetSim.DebugControl.Wind] = 1.25f;
             world.Eco = new Ecosystem(world.Sim, 123);
             world.Eco.PlantInitial();
             world.Fauna = new Fauna(world);
@@ -114,6 +115,7 @@ public static class MapValidation
             var load = (IEnumerator)type.GetMethod("LoadPlanet", instance).Invoke(world, new object[] { path });
             while (load.MoveNext()) { }
             Check((bool)type.GetField("ready", instance).GetValue(world), "Could not load test planet");
+            Check(world.Sim.DebugFactor(PlanetSim.DebugControl.Wind) == 1.25f, "Debug settings were not restored");
             Check(world.Fauna.F.fruit[fruitCell] == 0.073f, "Fruit stock was not restored");
             Check(world.Sim.mantleResidual[fruitCell] == 0.000001f, "Mantle residual was not restored");
             var resumed = (System.Random)type.GetField("rnd", instance).GetValue(world);
@@ -141,6 +143,14 @@ public static class MapValidation
                 for (int i = 0; i < pop.n; i++)
                     Check(pop.a[i].Equals(expectedAnimals[sp][i]), "Animal state diverged after reload");
             }
+
+            Check((bool)type.GetMethod("SavePlanet", instance).Invoke(world, null), "Could not save version 22 migration test");
+            ConvertToVersion22WithoutDebug(path, world);
+            load = (IEnumerator)type.GetMethod("LoadPlanet", instance).Invoke(world, new object[] { path });
+            while (load.MoveNext()) { }
+            Check((bool)type.GetField("ready", instance).GetValue(world), "Could not load version 22 without debug settings");
+            foreach (float factor in world.Sim.debugFactors)
+                Check(factor == 1f, "Version 22 did not use default debug settings");
 
             var rateField = typeof(PlanetSim).GetField("rate", instance);
             var normField = typeof(PlanetSim).GetField("speedNorm", instance);
@@ -196,6 +206,59 @@ public static class MapValidation
             UnityEngine.Object.DestroyImmediate(go);
             UnityEngine.Object.DestroyImmediate(cameraObject);
             if (File.Exists(path)) File.Delete(path);
+        }
+    }
+
+    static void ConvertToVersion22WithoutDebug(string path, PlanetWorld world)
+    {
+        var save = typeof(PlanetSim).Assembly.GetType("LivingPlanet.PlanetSave");
+        var writeObject = save.GetMethod("WriteObject");
+        var fields = (FieldInfo[])save.GetMethod("Fields", BindingFlags.Static | BindingFlags.NonPublic)
+            .Invoke(null, new object[] { typeof(PlanetSim) });
+        var writeValue = save.GetMethod("WriteValue", BindingFlags.Static | BindingFlags.NonPublic);
+        byte[] fullSim, oldSim, tail;
+        using (var stream = new MemoryStream())
+        using (var writer = new BinaryWriter(stream))
+        {
+            writeObject.Invoke(null, new object[] { writer, world.Sim });
+            fullSim = stream.ToArray();
+        }
+        using (var stream = new MemoryStream())
+        using (var writer = new BinaryWriter(stream))
+        {
+            writer.Write(fields.Length - 1);
+            foreach (var field in fields)
+            {
+                if (field.Name == "debugFactors") continue;
+                writer.Write(field.Name);
+                writeValue.Invoke(null, new object[] { writer, field.FieldType, field.GetValue(world.Sim) });
+            }
+            oldSim = stream.ToArray();
+        }
+        using (var stream = new MemoryStream())
+        using (var writer = new BinaryWriter(stream))
+        {
+            foreach (object value in new object[] { world.Eco, world.Fauna, world.Fauna.F, world.Sim.waterState })
+                writeObject.Invoke(null, new object[] { writer, value });
+            tail = stream.ToArray();
+        }
+        byte[] data;
+        using (var file = File.OpenRead(path))
+        using (var gzip = new GZipStream(file, CompressionMode.Decompress))
+        using (var stream = new MemoryStream()) { gzip.CopyTo(stream); data = stream.ToArray(); }
+        int offset = data.Length - 4 - tail.Length - fullSim.Length;
+        Check(offset >= 8, "Could not locate simulation in test save");
+        for (int i = 0; i < fullSim.Length; i++)
+            Check(data[offset + i] == fullSim[i], "Test save simulation does not match its live state");
+        int version = BitConverter.ToInt32(data, 4), footer = BitConverter.ToInt32(data, data.Length - 4);
+        Array.Copy(BitConverter.GetBytes(22), 0, data, 4, 4);
+        Array.Copy(BitConverter.GetBytes(footer ^ version ^ 22), 0, data, data.Length - 4, 4);
+        using (var file = File.Create(path))
+        using (var gzip = new GZipStream(file, CompressionMode.Compress))
+        {
+            gzip.Write(data, 0, offset);
+            gzip.Write(oldSim, 0, oldSim.Length);
+            gzip.Write(data, offset + fullSim.Length, data.Length - offset - fullSim.Length);
         }
     }
 

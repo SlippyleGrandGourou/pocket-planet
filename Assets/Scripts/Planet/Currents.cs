@@ -34,7 +34,7 @@ namespace LivingPlanet
                     float coriolis = Mathf.Clamp(-2f * d.y * spinRate, -1f, 1f);
                     Vector3 driven = Quaternion.AngleAxis(45f * coriolis, d) * Vector3.ProjectOnPlane(wind[c], d) * 0.5f;
                     Vector3 gradient = DensityGradient(c);
-                    Vector3 target = driven - gradient * 0.012f + Vector3.Cross(d, gradient) * (0.06f * coriolis);
+                    Vector3 target = (driven - gradient * 0.012f + Vector3.Cross(d, gradient) * (0.06f * coriolis)) * DebugFactor(DebugControl.Ocean);
                     Vector3 old = current[c];
                     Vector3 previousDir = (d - old * (G.CellSize / G.Radius)).normalized;
                     int source = G.CellFromDir(previousDir);
@@ -109,7 +109,7 @@ namespace LivingPlanet
                 for (int c = s; c < e; c++)
                 {
                     if (Ground(c) >= SeaLevel || water[c] <= 0.00001f) { deepCurrent[c] = Vector3.zero; continue; }
-                    Vector3 driven = Vector3.ClampMagnitude(-DensityGradient(c) * 0.03f, 0.15f);
+                    Vector3 driven = Vector3.ClampMagnitude(-DensityGradient(c) * (0.03f * DebugFactor(DebugControl.Ocean)), 0.15f);
                     deepCurrent[c] = SlideAlongCoast(c, Vector3.Lerp(deepCurrent[c], driven, 0.2f));
                 }
             });

@@ -62,7 +62,7 @@ namespace LivingPlanet
                     if (rock[n] + sed[n] <= SeaLevel || burn[n] > 0.6f) continue;
                     float fuelN = Mathf.Clamp01(grass[n] + cover[n] * 1.5f);
                     float along = Mathf.Max(0f, Vector3.Dot(wd, (G.Dir[n] - G.Dir[c]).normalized));
-                    float p = f * (1f - moist[n]) * fuelN * (0.1f + 0.4f * along * Mathf.Min(wm, 1.5f));
+                    float p = f * (1f - moist[n]) * fuelN * (0.1f + 0.4f * along * Mathf.Min(wm, 1.5f)) * DebugFactor(DebugControl.FireSpread);
                     if ((float)fireRnd.NextDouble() < p) StartFire(n, 0.35f);
                 }
             }
@@ -85,7 +85,8 @@ namespace LivingPlanet
                     for (int k = 0; k < 4; k++)
                     {
                         int n = nbr[c * 4 + k];
-                        if (n >= 0 && lava[n] <= 0.1f && burn[n] < 0.6f && grass[n] + cover[n] > 0.25f && fireRnd.NextDouble() < 0.1) StartFire(n, 0.5f);
+                        if (n >= 0 && lava[n] <= 0.1f && burn[n] < 0.6f && grass[n] + cover[n] > 0.25f &&
+                            fireRnd.NextDouble() < 0.1 * DebugFactor(DebugControl.FireSpread)) StartFire(n, 0.5f);
                     }
                 }
             }

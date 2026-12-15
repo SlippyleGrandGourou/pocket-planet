@@ -21,6 +21,7 @@ namespace LivingPlanet
             astFx.Clear();
             newQuakes.Clear();
             events.Clear();
+            alerts.Clear();
             lastStormLog = -100f;
         }
 
@@ -68,6 +69,8 @@ namespace LivingPlanet
         // appelé après chaque pas tectonique : la subduction, les rifts et les points chauds alimentent le magma
         void StepMagma(float stepScale)
         {
+            EnsureDome();
+            stepScale *= DebugFactor(DebugControl.Magma);
             Par.For(M, (s, e) =>
             {
                 for (int c = s; c < e; c++)
@@ -135,7 +138,7 @@ namespace LivingPlanet
                         int n = G.Nbr[c * 4 + k];
                         if (n >= 0) { pressure += magma[n]; weight += 1f; }
                     }
-                    float target = 2f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.35f, 1.5f, pressure / weight));
+                    float target = 2f * Mathf.SmoothStep(0f, 1f, Mathf.InverseLerp(0.35f, 1.5f, pressure / weight)) + domeLift[c];
                     rock[c] += target - magmaInflation[c];
                     magmaInflation[c] = target;
                 }
@@ -258,8 +261,8 @@ namespace LivingPlanet
                     }
                     if (destination == c) continue;
 
-                    // Coefficient relevé (x2.2) pour une érosion/déflation éolienne (dunes, reg) bien plus visible.
-                    float removed = ErodeSoil(c, Mathf.Min(sed[c], 0.0033f * excess * excess * exposure * erodible));
+                    // Coefficient doublé (x4.4 par rapport au taux d'origine) pour rendre l'érosion éolienne visible.
+                    float removed = ErodeSoil(c, Mathf.Min(sed[c], 0.0066f * excess * excess * exposure * erodible * DebugFactor(DebugControl.WindErosion)));
                     if (removed <= 1e-7f) continue;
                     int mixOffset = c * 4;
                     float remaining = sed[c];

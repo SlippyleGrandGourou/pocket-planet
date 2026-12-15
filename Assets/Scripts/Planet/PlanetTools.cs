@@ -244,7 +244,7 @@ namespace LivingPlanet
         void DrawToolStatus()
         {
             float width = Mathf.Min(420f, UiW - 20f);
-            float x = (UiW - width) / 2f, y = 96f;
+            float x = (UiW - width) / 2f, y = dialRect.yMax + 6f;
             var center = statusStyle;
             if (ToolArmed)
             {

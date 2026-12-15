@@ -449,11 +449,57 @@ public static class FlowValidation
         Near(salt, Weighted(s, s.waterState.salt, s.waterState.deposit), "Impact tsunami salt");
     }
 
+    static void FastTsunamiControls()
+    {
+        var grid = new PlanetGrid(32, 300f);
+        int source = grid.CellIndex(0, 16, 16);
+        var rnd = new System.Random(42);
+        foreach (bool toolbar in new[] { false, true })
+        {
+            var s = new PlanetSim(grid) { fastForward = true };
+            for (int c = 0; c < s.M; c++) s.rock[c] = 10f;
+            if (toolbar) s.Disaster(4, source, 1f, rnd);
+            else s.ForceTsunami(source);
+            Check(s.tsunamiCount == 0 && !s.TsunamiVisible && s.alerts.Count == 1 &&
+                s.alerts[0].text.Contains("aucune mer"), "Fast tsunami reported success on dry land");
+
+            for (int c = 0; c < s.M; c++)
+            {
+                s.rock[c] = -40f; s.water[c] = 40f;
+                s.waterState.salt[c] = 40f * PlanetSim.OceanSalinity;
+            }
+            double water = Weighted(s, s.water), salt = Weighted(s, s.waterState.salt, s.waterState.deposit);
+            if (toolbar) s.Disaster(4, source, 1f, rnd);
+            else s.ForceTsunami(source);
+            Check(s.tsunamiCount == 1 && s.tsunamis.Count == 1 && s.TsunamiTouchesFace(0) &&
+                s.water[source] > 40f && s.alerts.Count == 2 && s.alerts[1].text.Contains("Tsunami déclenché"),
+                "Fast tsunami did not displace water and announce a visible wave");
+            var wave = s.tsunamis[0];
+            s.StepTsunamis(0.1f);
+            s.fastForward = false;
+            s.StepTsunamis(0.1f);
+            s.fastForward = true;
+            s.StepTsunamis(0f);
+            Check(s.tsunamis.Count == 1 && Mathf.Approximately(wave.ang, 0.2f), "Pause changed the wave");
+            s.StepTsunamis(0.1f);
+            Check(s.tsunamis.Count == 1 && s.tsunamis[0] == wave && Mathf.Approximately(wave.ang, 0.3f),
+                "Changing simulation speed lost or accelerated the wave");
+            Near(water, Weighted(s, s.water), "Fast tsunami water");
+            Near(salt, Weighted(s, s.waterState.salt, s.waterState.deposit), "Fast tsunami salt");
+
+            s.ForceTsunami(source);
+            s.ForceTsunami(source);
+            s.ForceTsunami(source);
+            Check(s.tsunamis.Count == 3 && s.tsunamiCount == 3 &&
+                s.events[s.events.Count - 1].text.Contains("trois tsunamis"), "Fast tsunami limit ignored");
+        }
+    }
+
     static void ImpactWaveAtFastSimulation()
     {
         var grid = new PlanetGrid(32, 300f);
         var normal = new PlanetSim(grid);
-        var fast = new PlanetSim(grid);
+        var fast = new PlanetSim(grid) { fastForward = true };
         int source = grid.CellIndex(0, 16, 16);
         foreach (var s in new[] { normal, fast })
         {
@@ -465,6 +511,8 @@ public static class FlowValidation
             s.rainK = s.snowK = s.evapK = s.erosionScale = 0f;
             var asteroid = new Asteroid { size = 1.5f, vel = -grid.Dir[source] };
             typeof(PlanetSim).GetMethod("Impact", Private).Invoke(s, new object[] { source, asteroid, new System.Random(123) });
+            Check(s.tsunamis.Count == 1 && s.tsunamiCount == 1 && s.TsunamiVisible,
+                "Ocean impact did not create an active wave");
         }
         for (int i = 0; i < 400; i++)
         {
@@ -624,6 +672,7 @@ public static class FlowValidation
     {
         int source;
         var s = SettlingPlanet(out source);
+        s.fastForward = hydroPerStep > 1;
         var before = (float[])s.water.Clone();
         float seaBefore = s.SeaLevel;
         Check(source >= 0 && s.SpawnTsunami(source, 9f), "Could not start settling tsunami");
@@ -634,6 +683,9 @@ public static class FlowValidation
             s.StepTsunamis(0.1f);
             time += 0.1f;
         }
+        Check(s.tsunamis.Count == 0 && s.TsunamiVisible, "Tsunami did not reach its final fade");
+        s.StepTsunamis(4f);
+        Check(!s.TsunamiVisible, "Tsunami remained visible after fading");
         for (int phase = 0; phase < 5; phase++)
         {
             double landExcess = 0d, seaExcess = 0d;
@@ -856,6 +908,11 @@ public static class FlowValidation
         var fast = MakeWorld(1000);
         try
         {
+            var speed = typeof(PlanetWorld).GetMethod("StepSpeed", Private);
+            speed.Invoke(normal, new object[] { 1 });
+            Check(normal.timeScale > 1f && normal.Sim.fastForward, "Fast mode lagged behind its shortcut");
+            speed.Invoke(normal, new object[] { -1 });
+            Check(normal.timeScale == 1f && !normal.Sim.fastForward, "Normal mode lagged behind its shortcut");
             var step = typeof(PlanetWorld).GetMethod("StepOnce", Private);
             for (int i = 0; i < 30; i++) { step.Invoke(normal, null); step.Invoke(fast, null); }
             Check(normal.Sim.tick == fast.Sim.tick, "Simulation clocks differ");
@@ -1389,6 +1446,7 @@ public static class FlowValidation
         TsunamiOpenSea();
         TsunamiImpactCrater();
         ObliqueImpactCrater();
+        FastTsunamiControls();
         ImpactWaveAtFastSimulation();
         TsunamiHydroStability();
         Debug.Log("TSUNAMI VALIDATION PASSED");
@@ -1459,6 +1517,14 @@ public static class FlowValidation
         sea.Quake(0, 6f, rnd);
         Check(sea.tsunamis.Count == 1 && sea.alerts.Exists(e => e.text.Contains("ALERTE TSUNAMI")),
             "Tsunami from a lower-magnitude earthquake did not trigger an alert");
+        sea.fastForward = true;
+        sea.Quake(0, 6f, rnd);
+        sea.Quake(0, 6f, rnd);
+        Check(sea.tsunamis.Count == 3 && sea.tsunamiCount == 3 && sea.alerts.Count == 3,
+            "Fast undersea earthquakes did not trigger real waves");
+        sea.Quake(0, 6f, rnd);
+        Check(sea.tsunamiCount == 3 && sea.alerts.Count == 3 && sea.events.Count == 4 &&
+            !sea.events[3].text.Contains("ALERTE TSUNAMI"), "Saturated fast earthquake created a false alert");
         var volcanic = new PlanetSim(s.G);
         volcanic.StartVolcano(0, 0.69f);
         volcanic.StartVolcano(1, 0.7f);
@@ -1482,6 +1548,7 @@ public static class FlowValidation
         TsunamiRunup();
         TsunamiOpenSea();
         TsunamiImpactCrater();
+        FastTsunamiControls();
         ImpactWaveAtFastSimulation();
         TsunamiHydroStability();
         CoastlineWaterLevel();

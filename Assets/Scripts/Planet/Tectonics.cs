@@ -774,8 +774,9 @@ namespace LivingPlanet
                     rockN[c] = Mathf.Clamp01(0.5f + noise * 1.1f);
                 }
             });
-            // Approximation de l'épaisseur mobile, pas une couche de croûte explicitement simulée.
-            float baseHeight = CrustDatum - MaxHeight;
+            // Le tampon de propagation est libre. Les deux côtés d'une arête doivent utiliser
+            // la même épaisseur de roche exportable, même si le fond atteint sa limite.
+            var exportableRock = shorteningNext;
             int slopeYear = YearNumber;
             Par.For(M, (s, e) =>
             {
@@ -783,7 +784,7 @@ namespace LivingPlanet
                 {
                     int b = c * 4, p = plate[c];
                     float ground = Ground(c);
-                    float mobile = Mathf.Max(0f, rock[c] - magmaInflation[c] - baseHeight) + sed[c];
+                    float mobile = Mathf.Max(0f, rock[c] - magmaInflation[c] - MobileCrustBase) + sed[c];
                     float total = 0f;
                     Vector3 pressureGradient = Vector3.zero;
                     if (shortening[c] > 0.02f)
@@ -944,15 +945,11 @@ namespace LivingPlanet
                         thOut[b + k] = fraction;
                         total += fraction;
                     }
-                    if (total > 0.9f)
-                    {
-                        float scale = 0.9f / total;
-                        for (int k = 0; k < 4; k++) thOut[b + k] *= scale;
-                    }
+                    exportableRock[c] = LimitCrustOutflow(c, total);
                 }
             });
 
-            TransportCrust(baseHeight, true);
+            TransportCrust(exportableRock, true);
 
             // Un second passage stabilise les fortes falaises sans déplacer la matière hors du bilan.
             Par.For(M, (s, e) =>
@@ -961,7 +958,7 @@ namespace LivingPlanet
                 {
                     int b = c * 4;
                     float ground = Ground(c);
-                    float mobile = Mathf.Max(0f, rock[c] - magmaInflation[c] - baseHeight) + sed[c];
+                    float mobile = Mathf.Max(0f, rock[c] - magmaInflation[c] - MobileCrustBase) + sed[c];
                     float total = 0f;
                     for (int k = 0; k < 4; k++)
                     {
@@ -983,14 +980,10 @@ namespace LivingPlanet
                         thOut[b + k] = fraction;
                         total += fraction;
                     }
-                    if (total > 0.9f)
-                    {
-                        float scale = 0.9f / total;
-                        for (int k = 0; k < 4; k++) thOut[b + k] *= scale;
-                    }
+                    exportableRock[c] = LimitCrustOutflow(c, total);
                 }
             });
-            TransportCrust(baseHeight, false);
+            TransportCrust(exportableRock, false);
             if (foldRate > 0f) UpliftFoldValleys(dt, foldFill);
         }
 
@@ -1029,6 +1022,9 @@ namespace LivingPlanet
         const float MantleBalanceYears = 2f;
         // Profondeur maximale d'une fosse de subduction sous la référence, la même que pour les rifts.
         const float MaxTrenchDepth = 110f;
+        // Épaisseur de référence calibrée sur le relief côtier et la dérive du relief en 40 ans.
+        // Elle règle le débit des plaques. MaxTrenchDepth limite le prélèvement réel.
+        const float MobileCrustBase = CrustDatum - 160f;
 
         double MantleVolume()
         {
@@ -1134,11 +1130,27 @@ namespace LivingPlanet
             });
         }
 
+        // Les sédiments restent libres de circuler. Pour la roche seule, on ne peut pas
+        // exporter davantage que ce qui reste au-dessus du fond maximal de subduction.
+        float LimitCrustOutflow(int c, float total)
+        {
+            if (total > 0.9f)
+            {
+                float scale = 0.9f / total;
+                for (int k = 0; k < 4; k++) thOut[c * 4 + k] *= scale;
+                total = 0.9f;
+            }
+            float level = rock[c] - magmaInflation[c];
+            float crust = Mathf.Max(0f, level - MobileCrustBase);
+            float available = Mathf.Max(0f, level - (CrustDatum - MaxTrenchDepth));
+            return crust * total > available ? available / total : crust;
+        }
+
         // `spreading` : passage d'advection des plaques. Aux frontières divergentes, les deux plaques emportent
         // la croûte chacune de leur côté ; ce qui part est alors remplacé par de la roche montée du manteau
         // (expansion des fonds océaniques), sans dépasser l'altitude de la croûte océanique neuve. Sans ce
         // remplacement, chaque dorsale devenait une fosse sans fond qui vidait les océans.
-        void TransportCrust(float baseHeight, bool spreading)
+        void TransportCrust(float[] exportableRock, bool spreading)
         {
             var nbr = G.Nbr; var back = G.Back;
             Par.For(M, (s, e) =>
@@ -1147,8 +1159,9 @@ namespace LivingPlanet
                 {
                     int b = c * 4;
                     float outgoing = thOut[b] + thOut[b + 1] + thOut[b + 2] + thOut[b + 3];
-                    float crust = Mathf.Max(0f, rock[c] - magmaInflation[c] - baseHeight);
-                    float remainingRock = crust * (1f - outgoing);
+                    float crust = exportableRock[c];
+                    float retained = Mathf.Max(0f, rock[c] - magmaInflation[c] - MobileCrustBase) - crust;
+                    float remainingRock = retained + crust * (1f - outgoing);
                     float remainingSed = sed[c] * (1f - outgoing);
                     float rockIn = 0f, sediment = remainingSed;
                     float hardness = remainingRock * hard[c], rockWeight = remainingRock;
@@ -1160,7 +1173,7 @@ namespace LivingPlanet
                         if (n < 0) continue;
                         float fraction = thOut[n * 4 + back[b + k]] * G.Area[n] / G.Area[c];
                         if (fraction <= 0f) continue;
-                        float incomingRock = Mathf.Max(0f, rock[n] - magmaInflation[n] - baseHeight) * fraction;
+                        float incomingRock = exportableRock[n] * fraction;
                         float incomingSed = sed[n] * fraction;
                         rockIn += incomingRock;
                         rockWeight += incomingRock;

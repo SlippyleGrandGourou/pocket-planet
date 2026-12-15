@@ -84,6 +84,16 @@ Unity -batchmode -quit -projectPath . -executeMethod FlowValidation.Run -logFile
 Unity -batchmode -quit -projectPath . -executeMethod TectonicValidation.Run -logFile -
 ```
 
+`TectonicValidation.RunCrustRegressions` isole le transport de la croûte, les dorsales et les collisions.
+Le volume de croûte se conserve seul en l’absence d’apport. Si le manteau alimente une dorsale ou une
+vallée plissée, le bilan inclut aussi le manteau et tient compte de la surface de chaque cellule.
+
+La suite complète `TectonicValidation.Run` vérifie également les plis et la stabilité du relief sur 40 ans
+à la résolution 48 (graine 123). L’épaisseur mobile de la croûte vaut 160 unités au niveau de référence.
+Le plafond des montagnes ne détermine plus le volume transporté par les plaques. À proximité du fond
+d’une fosse, les plaques ne peuvent emporter que la roche située au-dessus de −110. Les sédiments
+continuent de circuler et les fonds déjà plus bas ne sont pas remontés artificiellement.
+
 ```bash
 Unity -batchmode -quit -projectPath . -executeMethod MapValidation.Run -logFile -
 ```

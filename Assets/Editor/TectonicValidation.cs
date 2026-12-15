@@ -55,6 +55,41 @@ public static class TectonicValidation
         return result;
     }
 
+    // AdvectCrust peut puiser dans le manteau aux dorsales et sous les vallées plissées.
+    // Les pas isolés n'incluent ni le brassage du manteau ni le rééquilibrage global.
+    static void MoveWithMantle(PlanetSim s, int steps, float dt, bool expectFolds)
+    {
+        double crust = Solid(s), total = SolidWithMantle(s);
+        var previous = (float[])s.mantleSolid.Clone();
+        var zone = typeof(PlanetSim).GetField("foldZone", Private);
+        var band = typeof(PlanetSim).GetField("foldBandpass", Private);
+        bool uplift = false;
+        for (int i = 0; i < steps; i++)
+        {
+            Move(s, dt);
+            var compression = (float[])zone.GetValue(s);
+            var folds = (float[])band.GetValue(s);
+            for (int c = 0; c < s.M; c++)
+            {
+                float remaining = s.mantleSolid[c];
+                if (remaining == previous[c]) continue;
+                Check(remaining >= 0f && remaining < previous[c], "Invalid mantle draw during crust transport");
+                if (s.rift[c] <= 0.05f)
+                {
+                    Check(expectFolds && compression[c] > 0.04f && folds[c] < 0f,
+                        "Crust grew away from an active rift or fold valley");
+                    uplift = true;
+                }
+                previous[c] = remaining;
+            }
+        }
+        double gain = Solid(s) - crust, error = SolidWithMantle(s) - total;
+        Debug.Log($"CRUST BUDGET gain={gain:F3} mantle={error - gain:F3} error={error:F5}");
+        // Conserver la tolérance rapportée à la croûte seule, même si le manteau est beaucoup plus volumineux.
+        Check(Math.Abs(error) < Math.Abs(crust) * 0.00002, "Crust and mantle volume changed");
+        if (expectFolds) Check(uplift && gain > 0d, "Fold valleys received no mantle material");
+    }
+
     static void StepWorld(PlanetSim s, System.Random random, bool geology)
     {
         s.StepClimate();
@@ -184,6 +219,55 @@ public static class TectonicValidation
             if (Math.Abs(s.rock[c] - originalRock[c]) > 0.1f) moved = true;
         }
         Check(moved, "Crust did not move");
+    }
+
+    // La même divergence doit emporter la même roche, même si on relève le plafond des sommets.
+    static void OceanFloorTransport()
+    {
+        var normal = MakePlanet();
+        var higher = MakePlanet();
+        higher.MaxHeight *= 1.25f;
+        const float floor = -100f;
+        foreach (var s in new[] { normal, higher })
+        {
+            var rates = (float[])typeof(PlanetSim).GetField("rate", Private).GetValue(s);
+            rates[1] = 0f;
+            for (int c = 0; c < s.M; c++)
+            {
+                s.plate[c] = (byte)(s.G.Dir[c].z < 0f ? 1 : 0);
+                s.rock[c] = floor;
+                s.sed[c] = s.magmaInflation[c] = 0f;
+            }
+            Move(s, 0.5f);
+        }
+        float lowest = floor;
+        for (int c = 0; c < normal.M; c++)
+        {
+            lowest = Mathf.Min(lowest, normal.Ground(c));
+            Check(Mathf.Abs(normal.Ground(c) - higher.Ground(c)) < 0.0001f,
+                "Mountain height limit affected ocean floor transport");
+        }
+        Check(lowest < floor - 0.1f, "Ocean floor did not move at the plate boundary");
+    }
+
+    static void TrenchTransport()
+    {
+        var s = MakePlanet();
+        const float floor = -110f;
+        int source = s.G.CellIndex(0, 8, 8);
+        for (int c = 0; c < s.M; c++)
+        {
+            s.rock[c] = floor;
+            s.sed[c] = s.magmaInflation[c] = 0f;
+        }
+        s.rock[source] += 0.1f;
+        s.sed[source] = 2f;
+        double solid = Solid(s), sediment = Sediment(s);
+        Move(s, 0.5f);
+        Check(Mathf.Abs(s.rock[source] - floor) < 0.0001f, "Rock export crossed or missed the trench floor");
+        Check(s.sed[source] < 2f, "Trench floor blocked sediment transport");
+        Check(Math.Abs(Sediment(s) - sediment) < sediment * 0.00002, "Trench lost sediment");
+        Check(Math.Abs(Solid(s) - solid) < s.G.Area[source] * 0.0001, "Trench lost rock");
     }
 
     static void FaceAndPlateBoundary()
@@ -497,6 +581,42 @@ public static class TectonicValidation
             "Foreland compression changed crust volume");
     }
 
+    // Deux fonds identiques, avec ou sans dorsale. Le réservoir ne peut remplacer que la roche
+    // exportée localement, sans dépasser le niveau du plancher neuf ni puiser dans les cellules voisines.
+    static void RiftSupply()
+    {
+        foreach (float supply in new[] { 0.1f, 80f })
+        {
+            var active = MakePlanet();
+            var closed = MakePlanet();
+            int vent = active.G.CellIndex(0, 8, 8);
+            foreach (var s in new[] { active, closed })
+            {
+                for (int c = 0; c < s.M; c++)
+                {
+                    s.rock[c] = s.riftCrust - 2f;
+                    s.sed[c] = s.magmaInflation[c] = 0f;
+                }
+                s.rock[vent] = s.riftCrust;
+                s.mantleSolid[vent] = supply;
+            }
+            active.rift[vent] = 1f;
+            double before = SolidWithMantle(active);
+            Move(closed, 0.5f);
+            Move(active, 0.5f);
+            float exported = closed.riftCrust - closed.Ground(vent);
+            float drawn = supply - active.mantleSolid[vent];
+            Check(exported > 0.1f && Mathf.Abs(drawn - Mathf.Min(exported, supply)) < 0.0001f,
+                "Rift failed to respect the exported volume or available mantle");
+            Check(Mathf.Abs(active.Ground(vent) - closed.Ground(vent) - drawn) < 0.0001f,
+                "Rift did not deposit the rock taken from its mantle");
+            for (int c = 0; c < active.M; c++)
+                if (c != vent) Check(active.mantleSolid[c] == closed.mantleSolid[c], "Off-rift mantle draw");
+            Check(Math.Abs(SolidWithMantle(active) - before) < Math.Abs(before) * 0.00002,
+                "Rift changed total rock volume");
+        }
+    }
+
     static void ComputedCollisionForeland()
     {
         var collision = MakePlanet();
@@ -519,8 +639,9 @@ public static class TectonicValidation
         typeof(PlanetSim).GetMethod("ComputeActivity", Private).Invoke(collision, null);
         int boundary = collision.G.CellIndex(0, 7, 8);
         Check(collision.conv[boundary] > 0.1f, "Test did not construct converging plates");
-        double before = Solid(collision);
-        for (int i = 0; i < 60; i++) { Move(collision, 0.5f); Move(neutral, 0.5f); }
+        double before = Solid(neutral);
+        MoveWithMantle(collision, 60, 0.5f, false);
+        for (int i = 0; i < 60; i++) Move(neutral, 0.5f);
         float rise = 0f;
         for (int j = 4; j < 12; j++)
         {
@@ -529,8 +650,8 @@ public static class TectonicValidation
         }
         Debug.Log($"COMPUTED COLLISION foreland={rise:F2}");
         Check(rise > 1f, "A computed plate collision did not raise its foreland");
-        Check(Math.Abs(Solid(collision) - before) < Math.Abs(before) * 0.00002,
-            "Computed collision changed crust volume");
+        Check(Math.Abs(Solid(neutral) - before) < Math.Abs(before) * 0.00002,
+            "Transport without spreading changed crust volume");
     }
 
     public static void RunVolcanoRegressions()
@@ -1014,8 +1135,7 @@ public static class TectonicValidation
         for (int j = 0; j < s.G.N; j++)
             for (int i = 0; i < s.G.N; i++)
                 s.conv[s.G.CellIndex(0, i, j)] = 0.8f * Mathf.Exp(-Mathf.Abs(i - 32) * 0.45f);
-        double before = Solid(s);
-        for (int i = 0; i < 300; i++) Move(s, 0.5f);
+        MoveWithMantle(s, 300, 0.5f, true);
         float[] near = new float[40], far = new float[40];
         float nearMean = 0f, farMean = 0f;
         for (int j = 12; j < 52; j++)
@@ -1037,7 +1157,6 @@ public static class TectonicValidation
         Debug.Log($"COLLISION SPURS range={maximum - minimum:F2} correlation={correlation:F2}");
         Check(maximum - minimum > 2f && correlation > 0.2f,
             "Collision did not form irregular ridges extending into the plate");
-        Check(Math.Abs(Solid(s) - before) < Math.Abs(before) * 0.00002, "Collision spurs changed crust volume");
     }
 
     static void FoldedBelt(bool seabed = false, bool sliding = false)
@@ -1061,8 +1180,13 @@ public static class TectonicValidation
         }
         typeof(PlanetSim).GetMethod("ComputeActivity", Private).Invoke(s, null);
         Array.Clear(s.rift, 0, s.M);
-        double before = Solid(s);
-        for (int i = 0; i < 1500; i++) Move(s, 0.5f);
+        if (sliding)
+        {
+            double before = Solid(s);
+            for (int i = 0; i < 1500; i++) Move(s, 0.5f);
+            Check(Math.Abs(Solid(s) - before) < Math.Abs(before) * 0.00002, "Sliding changed crust volume");
+        }
+        else MoveWithMantle(s, 1500, 0.5f, true);
         int row = s.G.N / 2, boundary = 0;
         if (sliding)
         {
@@ -1083,7 +1207,6 @@ public static class TectonicValidation
         Debug.Log($"FOLDED BELT seabed={seabed} sliding={sliding} boundary={boundary} ridges={ridges} range={lowest:F1}..{highest:F1}");
         Check(ridges >= (seabed || sliding ? 2 : 3), "A compressed plate did not buckle into several parallel ridges");
         if (seabed || sliding) Check(highest - lowest > 8f, "The folded plate stayed flat");
-        Check(Math.Abs(Solid(s) - before) < Math.Abs(before) * 0.00002, "Folding changed crust volume");
     }
 
     static PlanetSim FoldBoundaryPlanet(PlanetSim.BoundaryKind kind, bool seabed, bool flat = false, int resolution = 64, int seed = 123)
@@ -1351,11 +1474,19 @@ public static class TectonicValidation
             var zone = (float[])typeof(PlanetSim).GetField("foldZone", Private).GetValue(planet);
             var band = (float[])typeof(PlanetSim).GetField("foldBandpass", Private).GetValue(planet);
             var anchor = (int[])typeof(PlanetSim).GetField("foldAnchor", Private).GetValue(planet);
+            var peak = (float[])typeof(PlanetSim).GetField("foldPeak", Private).GetValue(planet);
+            // Les repères du profil sont fixes. Éviter qu'une rotation transporte la crête
+            // hors de la cellule de référence pendant la mesure.
+            var rates = (float[])typeof(PlanetSim).GetField("rate", Private).GetValue(planet);
+            rates[0] = 0f;
             for (int c = 0; c < planet.M; c++)
             {
                 planet.plate[c] = 0; planet.rock[c] = 100f; planet.sed[c] = 0f; planet.magmaInflation[c] = 0f;
                 planet.conv[c] = planet.rift[c] = 0f; zone[c] = 1f; band[c] = 0f;
                 anchor[c] = planet == s ? c : distant;
+                // Le relief synthétique remplace la chaîne de 30 unités de FoldBoundaryPlanet.
+                // Le plafond de soulèvement doit aussi se référer à cette nouvelle chaîne.
+                peak[c] = planet.Ground(c);
             }
             for (int j = 28; j <= 36; j++)
                 for (int i = 23; i <= 31; i++)
@@ -1365,17 +1496,28 @@ public static class TectonicValidation
                 }
             band[crest] = 10f;
         }
+        // Une vallée qui part de −40 peut épuiser sa colonne de manteau avant de
+        // rejoindre sa crête. Reproduire le cycle de roche de StepTectonics.
+        var balance = typeof(PlanetSim).GetMethod("BalanceMantle", Private);
+        var circulate = typeof(PlanetSim).GetMethod("CirculateMantle", Private);
+        object[] step = { 0.2f };
+        void Advance(PlanetSim planet)
+        {
+            Move(planet, 0.2f);
+            balance.Invoke(planet, step);
+            circulate.Invoke(planet, step);
+        }
         double before = SolidWithMantle(s), farBefore = SolidWithMantle(far);
-        for (int i = 0; i < 80; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        for (int i = 0; i < 80; i++) { Advance(s); Advance(far); }
         float ridge = s.Ground(crest) - s.SeaLevel;
         float floor = s.Ground(valley) - s.SeaLevel;
         Debug.Log($"SUBMERGED FOLD ridge={ridge:F2} valley={floor:F2} ratio={floor / ridge:F3}");
         Check(ridge > 0f && floor > -30f, "Submerged fold valley did not rise significantly: " + floor);
-        for (int i = 0; i < 80; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        for (int i = 0; i < 80; i++) { Advance(s); Advance(far); }
         ridge = s.Ground(crest) - s.SeaLevel;
         floor = s.Ground(valley) - s.SeaLevel;
         Debug.Log($"SUBMERGED FOLD LATER ridge={ridge:F2} valley={floor:F2} ratio={floor / ridge:F3}");
-        for (int i = 0; i < 80; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        for (int i = 0; i < 80; i++) { Advance(s); Advance(far); }
         ridge = s.Ground(crest) - s.SeaLevel;
         floor = s.Ground(valley) - s.SeaLevel;
         Debug.Log($"SUBMERGED FOLD FINAL ratio={floor / ridge:F3}");
@@ -1384,14 +1526,19 @@ public static class TectonicValidation
             "Submerged valley uplift changed crust volume");
         Check(ridge > 0f && floor / ridge >= 0.45f && floor / ridge <= 0.75f,
             "Submerged valley did not continue rising toward its nearby ridge: " + floor / ridge);
-        for (int i = 0; i < 160; i++) { Move(s, 0.2f); Move(far, 0.2f); }
+        for (int i = 0; i < 160; i++) { Advance(s); Advance(far); }
         ridge = s.Ground(crest) - s.SeaLevel;
         floor = s.Ground(valley) - s.SeaLevel;
         float farRatio = (far.Ground(valley) - far.SeaLevel) / (far.Ground(crest) - far.SeaLevel);
-        Debug.Log($"SUBMERGED FOLD NEAR/FAR ratios={floor / ridge:F3}/{farRatio:F3}");
+        Debug.Log($"SUBMERGED FOLD NEAR/FAR ratios={floor / ridge:R}/{farRatio:R}");
+        // Loin de la chaîne, 45 % est la cible asymptotique. Vérifier la convergence
+        // à la précision des float, même si le dernier arrondi se fait par défaut.
         Check(ridge > 0f && floor / ridge >= 0.60f && floor / ridge <= 0.75f &&
-            farRatio >= 0.45f && farRatio < floor / ridge - 0.05f,
-            "Distant submerged valley did not rise less than the nearby valley: " + farRatio);
+            Mathf.Approximately(farRatio, 0.45f) && farRatio < floor / ridge - 0.05f,
+            "Submerged valleys did not reach their respective targets: " + floor / ridge + "/" + farRatio);
+        Check(Math.Abs(SolidWithMantle(s) - before) < Math.Abs(before) * 0.00002 &&
+            Math.Abs(SolidWithMantle(far) - farBefore) < Math.Abs(farBefore) * 0.00002,
+            "Submerged valley uplift changed rock volume after settling");
     }
 
     public static void RunSubmergedFoldValleys()
@@ -1558,11 +1705,21 @@ public static class TectonicValidation
         Check(Math.Abs(Solid(s) - before) < Math.Abs(before) * 0.00002, "Sector collapse changed crust volume");
     }
 
-    public static void Run()
+    public static void RunCrustRegressions()
     {
         FlatRotation();
         MaterialTransport();
+        OceanFloorTransport();
+        TrenchTransport();
         FaceAndPlateBoundary();
+        RiftSupply();
+        ComputedCollisionForeland();
+        Debug.Log("CRUST REGRESSIONS PASSED");
+    }
+
+    public static void Run()
+    {
+        RunCrustRegressions();
         OldMountainRelaxation();
         ExtremeCliffRelaxation();
         MountainDrift();
@@ -1572,7 +1729,6 @@ public static class TectonicValidation
         CompressionRelief();
         PlateShortening();
         MountainForelandCompression();
-        ComputedCollisionForeland();
         VolcanoDome();
         VolcanicFootprint();
         VolcanicFaceBoundary();

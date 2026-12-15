@@ -734,7 +734,10 @@ namespace LivingPlanet
             // Une image lente ne doit pas déclencher un rattrapage coûteux qui la ralentirait encore : le
             // cumul est borné et les sous-pas s'arrêtent dès que leur budget de temps est consommé.
             tsunamiAccum = Mathf.Min(tsunamiAccum, 0.5f);
-            const float step = 0.1f;
+            // Vitesse en cellules par seconde. Limiter le trajet à un peu plus d'une demi-cellule
+            // par sous-pas pour garder le calcul stable sur les grilles fines.
+            float speed = TsunamiSpeed / G.CellSize;
+            float step = Mathf.Min(0.1f, 0.55f / speed);
             int steps = 0;
             var clock = System.Diagnostics.Stopwatch.StartNew();
             while (tsunamiAccum >= step && steps++ < 8)
@@ -742,7 +745,7 @@ namespace LivingPlanet
                 if (steps > 1 && clock.Elapsed.TotalMilliseconds > TsunamiFrameBudgetMs) break;
                 bool calming = true;
                 for (int i = 0; i < tsunamis.Count; i++) calming &= tsunamis[i].ang >= TsunamiLife;
-                StepTsunamiWater(step, calming ? TsunamiCalmInertia : TsunamiInertia);
+                StepTsunamiWater(step, speed, calming ? TsunamiCalmInertia : TsunamiInertia);
                 tsunamiAccum -= step;
                 bool settled = false;
                 if (calming)
@@ -801,9 +804,10 @@ namespace LivingPlanet
             return worst;
         }
 
-        const float TsunamiLife = 90f, TsunamiCalm = 6f, TsunamiMaxCalm = 40f, TsunamiFadeTime = 4f;
+        const float TsunamiSpeed = 75f; // unités de terrain par seconde
+        const float TsunamiLife = 30f, TsunamiCalm = 6f, TsunamiMaxCalm = 40f, TsunamiFadeTime = 4f;
         const float TsunamiSettledHead = 0.05f, TsunamiFrameBudgetMs = 6f;
-        const float TsunamiInertia = 0.997f, TsunamiCalmInertia = 0.5f;
+        const float TsunamiInertia = 0.99f, TsunamiCalmInertia = 0.5f;
         const float TsunamiJoinHeight = 0.01f, TsunamiScourDepth = 8f;
 
         // Débit minimal (épaisseur par sous-pas) reçu d'une voisine active pour qu'une cellule terrestre rejoigne
@@ -830,12 +834,13 @@ namespace LivingPlanet
             tsunamiFaceCells[c / (G.N * G.N)]++;
         }
 
-        void StepTsunamiWater(float dt, float inertia)
+        void StepTsunamiWater(float dt, float speed, float inertia)
         {
             // L'onde n'active que les cellules qu'elle atteint, sans perturber les lacs et rivières éloignés.
             // En mer, elle se propage par son écart à la surface de référence ou par son inertie. Dès qu'une
             // terre est en jeu, cet écart n'a plus de sens (sa référence est le niveau de la mer, donc il vaut
             // l'altitude et serait toujours "non nul") : seule l'eau réellement poussée vers la cellule compte.
+            float pressure = speed * speed * dt;
             int reached = tsunamiCellCount;
             for (int i = 0; i < reached; i++)
             {
@@ -877,7 +882,7 @@ namespace LivingPlanet
                         float other = Ground(n) + water[n] - tsunamiBase[n];
                         // Pression et inertie sur chaque arête ; la surface de référence retire les pentes
                         // préexistantes de l'océan sans supprimer les crêtes et creux créés par l'onde.
-                        float v = tsunamiMomentum[edge] * inertia + (head - other) * 2f * dt;
+                        float v = tsunamiMomentum[edge] * inertia + (head - other) * pressure;
                         if (water[c] <= 0.001f && v > 0f) v = 0f;
                         if (water[n] <= 0.001f && v < 0f) v = 0f;
                         if (water[n] <= 0.001f && head <= other && v > 0f) v = 0f;

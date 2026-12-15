@@ -375,14 +375,14 @@ public static class FlowValidation
         float arrival = -1f, time = 0f;
         while (s.tsunamis.Count > 0)
         {
-            Check(time < 100f, "Tsunami lasted more than 100 seconds");
+            Check(time < 60f, "Open-sea tsunami lasted more than a minute");
             s.StepTsunamis(0.1f);
             time += 0.1f;
             if (arrival < 0f && Mathf.Abs(s.TsunamiElevation(far)) > 0.05f) arrival = time;
         }
         Debug.Log("Open-sea tsunami arrival " + arrival);
-        Check(arrival > 27f && arrival < 33f,
-            "Tsunami did not propagate at the former open-sea speed: " + arrival);
+        Check(arrival > 0f && arrival < 12f,
+            "Tsunami took too long to cross 600 units of open sea: " + arrival);
         float roughest = 0f;
         for (int c = 0; c < s.M; c++)
         {
@@ -441,7 +441,24 @@ public static class FlowValidation
         float initial = -s.TsunamiElevation(source);
         Check(initial > 5f, "Impact crater depression was not included in the tsunami");
         TsunamiSaveContinuation(s);
-        for (int i = 0; i < 400; i++) s.StepTsunamis(0.1f);
+        // À vitesse normale, aucune avance de l'hydrologie ne doit être nécessaire pour résorber
+        // le bourrelet autour du cratère. Vérifier la surface réelle, même après le fondu du rendu.
+        float nearPeak = 0f, outgoingPeak = 0f;
+        for (int i = 0; i < 400; i++)
+        {
+            s.StepTsunamis(0.1f);
+            if (i % 10 != 9) continue;
+            for (int c = 0; c < s.M; c++)
+            {
+                float distance = Vector3.Angle(s.G.Dir[source], s.G.Dir[c]) * Mathf.Deg2Rad * s.G.Radius;
+                float height = Mathf.Abs(s.Ground(c) + s.water[c] - s.SeaLevel);
+                if (distance > 20f * s.G.CellSize) outgoingPeak = Mathf.Max(outgoingPeak, height);
+                if (i >= 300 && distance < 15f * s.G.CellSize) nearPeak = Mathf.Max(nearPeak, height);
+            }
+        }
+        Debug.Log("Impact outgoing peak " + outgoingPeak + ", late crater residual " + nearPeak);
+        Check(outgoingPeak > 0.5f, "Impact wave did not propagate away from the crater");
+        Check(nearPeak < 3f, "Impact left a stationary water ring without hydrology: " + nearPeak);
         float residual = Mathf.Abs(s.Ground(source) + s.water[source]);
         Debug.Log("Impact tsunami depression " + initial + " -> " + residual);
         Check(residual < initial * 0.5f, "Impact crater left a persistent water depression: " + initial + " -> " + residual);

@@ -70,7 +70,15 @@ sur le relief d'arrivée.
 
 Les planètes sont enregistrées dans le dossier `Planets` de `Application.persistentDataPath`, avec une sauvegarde automatique toutes les 5 minutes et à la fermeture.
 
+Depuis le format 24, la sauvegarde automatique et celle de fin de partie conservent la prochaine phase à exécuter
+et le temps déjà accumulé. La reprise conserve la pause (P) et la vitesse choisie, dans la limite des vitesses autorisées.
+Une nouvelle planète repart toujours au début d'un pas. Les fichiers antérieurs restent lisibles. Comme ils ne contiennent
+aucune information sur l'avancement du pas, leur première reprise démarre à la phase zéro, sans temps accumulé.
+
 Le format est versionné (`PlanetSave.Version`) et repose sur le nom des champs de `PlanetSim`, `Ecosystem` et `Fauna`. Ajouter un champ sauvegardé demande donc d'incrémenter la version et de le déclarer dans la liste des champs manquants de `PlanetWorldSave.LoadPlanet` ; renommer ou supprimer un champ rend les anciennes sauvegardes illisibles.
+
+L'ordre des phases de `PlanetWorld.StepPhase` fait partie du format depuis la version 24.
+En cas de changement, prévoir la conversion des anciens numéros de phase dans `ReadTickProgress`.
 
 ## Validations
 
@@ -87,6 +95,10 @@ Unity -batchmode -quit -projectPath . -executeMethod TectonicValidation.Run -log
 ```bash
 Unity -batchmode -quit -projectPath . -executeMethod MapValidation.Run -logFile -
 ```
+
+`MapValidation.Run` compare une partie continue et une reprise après dix pas. Les captures couvrent l'intervalle
+entre deux pas, la fin de la géologie et la dernière phase avant la mise à jour de la végétation, dont une écriture
+en arrière-plan. La validation contrôle aussi les données d'horloge invalides et la lecture des anciens formats.
 
 `FlowValidation.RunTsunami` lance seulement les contrôles du tsunami, notamment sa propagation en pleine mer,
 son apaisement, son impact sur les côtes et la reprise après sauvegarde.

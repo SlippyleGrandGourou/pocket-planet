@@ -2,6 +2,7 @@ using System;
 using System.Collections;
 using System.IO;
 using System.IO.Compression;
+using System.Linq;
 using System.Reflection;
 using LivingPlanet;
 using UnityEngine;
@@ -13,6 +14,8 @@ public static class MapValidation
         HistoryRoundTrip();
         RandomRoundTrip();
         SaveRoundTrip();
+        SaveRoundTrip(6, false);  // après la géologie
+        SaveRoundTrip(27, true);  // compteur déjà incrémenté, dernière phase encore due
         var go = new GameObject("MapValidation");
         try
         {
@@ -45,7 +48,7 @@ public static class MapValidation
         finally { UnityEngine.Object.DestroyImmediate(go); }
     }
 
-    static void SaveRoundTrip()
+    static void SaveRoundTrip(int phase = 0, bool background = false)
     {
         const BindingFlags instance = BindingFlags.Instance | BindingFlags.NonPublic;
         var type = typeof(PlanetWorld);
@@ -93,12 +96,46 @@ public static class MapValidation
             typeof(Fauna).GetProperty("RandomState", instance).SetValue(world.Fauna, 105);
             var record = type.GetMethod("RecordStats", instance);
             for (int i = 0; i < 50; i++) record.Invoke(world, null);
-            Check((bool)type.GetMethod("SavePlanet", instance).Invoke(world, null), "Could not save test planet");
-            int randomState = (int)randomType.GetProperty("State").GetValue(rng);
-            int expected = rng.Next();
-            randomType.GetProperty("State").SetValue(rng, randomState);
+            var phaseField = type.GetField("tickPhase", instance);
+            var accumField = type.GetField("tickAccum", instance);
+            var pausedField = type.GetField("paused", instance);
+            var advance = type.GetMethod("AdvanceTickPhase", instance);
+            float accumulated = phase == 0 ? 0.375f : 1.375f;
+            world.timeScale = 300f;
+            world.Sim.fastForward = true;
+            accumField.SetValue(world, accumulated);
+            for (int i = 0; i < phase; i++) advance.Invoke(world, null);
+            pausedField.SetValue(world, true);
+            if (background)
+            {
+                type.GetMethod("StartBackgroundSave", instance).Invoke(world, null);
+                Check(type.GetField("backgroundSave", instance).GetValue(world) != null, "Snapshot not started");
+            }
+            else Check((bool)type.GetMethod("SavePlanet", instance).Invoke(world, null), "Could not save test planet");
+
+            // Continuer pendant que la copie est écrite, puis comparer à la reprise au même instant.
             var step = type.GetMethod("StepOnce", instance);
-            for (int i = 0; i < 10; i++) step.Invoke(world, null);
+            void ContinueSimulation()
+            {
+                if (phase == 0) accumField.SetValue(world, (float)accumField.GetValue(world) + 1f);
+                while (!(bool)advance.Invoke(world, null)) { }
+                Check(world.Sim.tick == 1 && (int)phaseField.GetValue(world) == 0 &&
+                    (float)accumField.GetValue(world) == 0.375f, "Tick finished at the wrong time");
+                for (int i = 0; i < 9; i++) step.Invoke(world, null);
+            }
+            int[] RandomStates() => new[]
+            {
+                (int)randomType.GetProperty("State").GetValue(type.GetField("rnd", instance).GetValue(world)),
+                (int)typeof(PlanetSim).GetProperty("WeatherRandomState", instance).GetValue(world.Sim),
+                (int)typeof(PlanetSim).GetProperty("VolcanoRandomState", instance).GetValue(world.Sim),
+                (int)typeof(PlanetSim).GetProperty("FireRandomState", instance).GetValue(world.Sim),
+                (int)typeof(Ecosystem).GetProperty("RandomState", instance).GetValue(world.Eco),
+                (int)typeof(Fauna).GetProperty("RandomState", instance).GetValue(world.Fauna)
+            };
+            var savedRandom = RandomStates();
+            pausedField.SetValue(world, false);
+            ContinueSimulation();
+            var expectedRandom = RandomStates();
             var expectedWater = (float[])world.Sim.water.Clone();
             var expectedRock = (float[])world.Sim.rock.Clone();
             var expectedBreath = (float[])world.Sim.animalBreath.Clone();
@@ -112,25 +149,29 @@ public static class MapValidation
                 expectedAnimals[sp] = new Animal[pop.n];
                 Array.Copy(pop.a, expectedAnimals[sp], pop.n);
             }
+            if (background)
+                Check((bool)type.GetMethod("FinishBackgroundSave", instance).Invoke(world, new object[] { true }),
+                    "Background save failed");
+            world.timeScale = 1f;
             var load = (IEnumerator)type.GetMethod("LoadPlanet", instance).Invoke(world, new object[] { path });
             while (load.MoveNext()) { }
             Check((bool)type.GetField("ready", instance).GetValue(world), "Could not load test planet");
+            Check((int)phaseField.GetValue(world) == phase && (float)accumField.GetValue(world) == accumulated,
+                "Tick progress lost at phase " + phase);
+            Check((bool)pausedField.GetValue(world) && world.timeScale == 300f && world.Sim.fastForward, "Pause or speed lost");
+            pausedField.SetValue(world, false);
             Check(world.Sim.DebugFactor(PlanetSim.DebugControl.Wind) == 1.25f, "Debug settings were not restored");
-            Check(world.Fauna.F.fruit[fruitCell] == 0.073f, "Fruit stock was not restored");
-            Check(world.Sim.mantleResidual[fruitCell] == 0.000001f, "Mantle residual was not restored");
-            var resumed = (System.Random)type.GetField("rnd", instance).GetValue(world);
-            Check(resumed.Next() == expected, "Planet random state was not restored");
-            Check((int)typeof(PlanetSim).GetProperty("WeatherRandomState", instance).GetValue(world.Sim) == 101 &&
-                (int)typeof(PlanetSim).GetProperty("VolcanoRandomState", instance).GetValue(world.Sim) == 102 &&
-                (int)typeof(PlanetSim).GetProperty("FireRandomState", instance).GetValue(world.Sim) == 103 &&
-                (int)typeof(Ecosystem).GetProperty("RandomState", instance).GetValue(world.Eco) == 104 &&
-                (int)typeof(Fauna).GetProperty("RandomState", instance).GetValue(world.Fauna) == 105,
-                "Subsystem random states were not restored");
+            if (phase == 0)
+            {
+                Check(world.Fauna.F.fruit[fruitCell] == 0.073f, "Fruit stock was not restored");
+                Check(world.Sim.mantleResidual[fruitCell] == 0.000001f, "Mantle residual was not restored");
+            }
+            Check(RandomStates().SequenceEqual(savedRandom), "Random states were not restored");
             var climate = (Array)type.GetField("sClimate", instance).GetValue(world);
             var seriesType = type.GetNestedType("Series", BindingFlags.NonPublic);
             Check((int)seriesType.GetField("ln").GetValue(climate.GetValue(0)) == 1, "Saved long history was not restored");
-            randomType.GetProperty("State").SetValue(resumed, randomState);
-            for (int i = 0; i < 10; i++) step.Invoke(world, null);
+            ContinueSimulation();
+            Check(RandomStates().SequenceEqual(expectedRandom), "Random states diverged after reload");
             for (int c = 0; c < world.Sim.M; c++)
                 Check(world.Sim.water[c] == expectedWater[c] && world.Sim.rock[c] == expectedRock[c] &&
                     world.Sim.animalBreath[c] == expectedBreath[c] && world.Fauna.F.fruit[c] == expectedFruit[c] &&
@@ -144,11 +185,18 @@ public static class MapValidation
                     Check(pop.a[i].Equals(expectedAnimals[sp][i]), "Animal state diverged after reload");
             }
 
+            if (phase != 0 || background) return;
+            CheckTickProgressReader(world);
+
             Check((bool)type.GetMethod("SavePlanet", instance).Invoke(world, null), "Could not save version 22 migration test");
             ConvertToVersion22WithoutDebug(path, world);
+            phaseField.SetValue(world, 6);
+            accumField.SetValue(world, 1.375f);
             load = (IEnumerator)type.GetMethod("LoadPlanet", instance).Invoke(world, new object[] { path });
             while (load.MoveNext()) { }
             Check((bool)type.GetField("ready", instance).GetValue(world), "Could not load version 22 without debug settings");
+            Check((int)phaseField.GetValue(world) == 0 && (float)accumField.GetValue(world) == 0f,
+                "Legacy save inherited progress from a different planet");
             foreach (float factor in world.Sim.debugFactors)
                 Check(factor == 1f, "Version 22 did not use default debug settings");
 
@@ -170,6 +218,7 @@ public static class MapValidation
                 gzip.CopyTo(buffer);
                 data = buffer.ToArray();
             }
+            data = WithoutTickProgress(data);
             int currentVersion = BitConverter.ToInt32(data, 4);
             int footer = BitConverter.ToInt32(data, data.Length - 4);
             Array.Copy(BitConverter.GetBytes(15), 0, data, 4, 4);
@@ -209,6 +258,35 @@ public static class MapValidation
         }
     }
 
+    static void CheckTickProgressReader(PlanetWorld world)
+    {
+        const BindingFlags flags = BindingFlags.Instance | BindingFlags.NonPublic;
+        var type = typeof(PlanetWorld);
+        var read = type.GetMethod("ReadTickProgress", flags);
+        void Read(int version, int phase, float acc)
+        {
+            using (var stream = new MemoryStream())
+            using (var writer = new BinaryWriter(stream))
+            using (var reader = new BinaryReader(stream))
+            {
+                writer.Write(phase);
+                writer.Write(acc);
+                stream.Position = 0;
+                read.Invoke(world, new object[] { reader, version });
+                Check(stream.Position == (version < 24 ? 0 : 8), "Unexpected clock size");
+            }
+        }
+        foreach (var invalid in new[] { (-1, 1f), (28, 1f), (0, float.NaN), (0, -1f), (0, 7f), (6, 0.5f) })
+        {
+            try { Read(24, invalid.Item1, invalid.Item2); }
+            catch (TargetInvocationException e) when (e.InnerException is InvalidDataException) { continue; }
+            throw new Exception("Invalid tick progress accepted: " + invalid);
+        }
+        Read(23, 128, 600f); // Les premiers octets de la v23 sont la résolution et le rayon.
+        Check((int)type.GetField("tickPhase", flags).GetValue(world) == 0 &&
+            (float)type.GetField("tickAccum", flags).GetValue(world) == 0f, "Legacy clock was not reset");
+    }
+
     static void ConvertToVersion22WithoutDebug(string path, PlanetWorld world)
     {
         var save = typeof(PlanetSim).Assembly.GetType("LivingPlanet.PlanetSave");
@@ -246,6 +324,7 @@ public static class MapValidation
         using (var file = File.OpenRead(path))
         using (var gzip = new GZipStream(file, CompressionMode.Decompress))
         using (var stream = new MemoryStream()) { gzip.CopyTo(stream); data = stream.ToArray(); }
+        data = WithoutTickProgress(data);
         int offset = data.Length - 4 - tail.Length - fullSim.Length;
         Check(offset >= 8, "Could not locate simulation in test save");
         for (int i = 0; i < fullSim.Length; i++)
@@ -259,6 +338,22 @@ public static class MapValidation
             gzip.Write(data, 0, offset);
             gzip.Write(oldSim, 0, oldSim.Length);
             gzip.Write(data, offset + fullSim.Length, data.Length - offset - fullSim.Length);
+        }
+    }
+
+    // Retire les deux champs de la v24 juste après l'aperçu pour construire les anciens fichiers.
+    static byte[] WithoutTickProgress(byte[] data)
+    {
+        using (var stream = new MemoryStream(data))
+        using (var r = new BinaryReader(stream))
+        {
+            stream.Position = 4 + 4 + 4 * 4;
+            r.ReadString();
+            int offset = (int)stream.Position + PreviewPixelBytes;
+            const int size = sizeof(int) + sizeof(float);
+            Array.Copy(data, offset + size, data, offset, data.Length - offset - size);
+            Array.Resize(ref data, data.Length - size);
+            return data;
         }
     }
 
